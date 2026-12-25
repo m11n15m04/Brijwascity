@@ -1,0 +1,6 @@
+{
+  "name": "DESI FRONTIER",
+  "description": "Your World. Your Choices. Your Story. A 3D open-world life simulation and adventure set in a Mathura-inspired Indian town.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
