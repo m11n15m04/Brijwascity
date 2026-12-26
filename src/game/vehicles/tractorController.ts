@@ -6,6 +6,7 @@ import {
   resolveCircleObstacles,
   type BoxObstacle,
 } from '../physics/collisionMath';
+import { getVehicleSeatConfig } from './vehicleSeating';
 
 export interface TractorInput {
   throttle: number;
@@ -14,6 +15,7 @@ export interface TractorInput {
 
 export class TractorController {
   public group = new THREE.Group();
+  public riderSeat: THREE.Object3D;
   public rearLeftWheel: THREE.Group;
   public rearRightWheel: THREE.Group;
   public frontLeftWheel: THREE.Group;
@@ -22,11 +24,18 @@ export class TractorController {
   public position = new THREE.Vector3(TRACTOR_SPAWN.x, TRACTOR_SPAWN.y, TRACTOR_SPAWN.z);
   public yaw = TRACTOR_SPAWN.yaw;
   public forwardSpeed = 0;
+  public steerAngle = 0;
   private radius = 1.3;
   private wheelSpin = 0;
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor(contactShadowMap: THREE.Texture) {
+    const seatCfg = getVehicleSeatConfig('swaraj_tractor');
+    this.riderSeat = new THREE.Object3D();
+    this.riderSeat.name = 'RiderSeat';
+    this.riderSeat.position.set(seatCfg.localPos.x, seatCfg.localPos.y, seatCfg.localPos.z);
+    this.riderSeat.rotation.y = seatCfg.localYaw;
+    this.group.add(this.riderSeat);
     const track = <T extends { dispose: () => void }>(d: T): T => {
       this.disposables.push(d);
       return d;
@@ -128,7 +137,17 @@ export class TractorController {
     this.position.set(pos.x, pos.y, pos.z);
     this.yaw = yaw;
     this.forwardSpeed = 0;
+    this.steerAngle = 0;
     this.syncTransform();
+  }
+
+  public getRiderSeatWorldPose(outPos: THREE.Vector3, outQuat: THREE.Quaternion): {
+    steerAngle: number;
+  } {
+    this.group.updateMatrixWorld(true);
+    this.riderSeat.getWorldPosition(outPos);
+    this.riderSeat.getWorldQuaternion(outQuat);
+    return { steerAngle: this.steerAngle };
   }
 
   public update(
@@ -179,8 +198,9 @@ export class TractorController {
     this.rearRightWheel.rotation.x = -this.wheelSpin;
     this.frontLeftWheel.rotation.x = -this.wheelSpin * 1.5;
     this.frontRightWheel.rotation.x = -this.wheelSpin * 1.5;
-    this.frontLeftWheel.rotation.y = isDriven ? -input.steer * 0.35 : 0;
-    this.frontRightWheel.rotation.y = isDriven ? -input.steer * 0.35 : 0;
+    this.steerAngle = isDriven ? -input.steer * 0.35 : 0;
+    this.frontLeftWheel.rotation.y = this.steerAngle;
+    this.frontRightWheel.rotation.y = this.steerAngle;
 
     this.syncTransform();
     return {

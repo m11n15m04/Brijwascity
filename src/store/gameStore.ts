@@ -26,6 +26,27 @@ import {
 } from '../game/activities/activitySystem';
 import { npcVoiceManager } from '../game/audio/npcVoiceManager';
 import {
+  buildChoiceResponseLines,
+  buildNpcDialogueChoices,
+  inferDialogueLineAnimation,
+} from '../game/npc/npcConversationSystem';
+import {
+  getNpcMemoryEntry,
+  recordNpcServiceTransaction,
+  recordNpcTopicMemory,
+  recordNpcVisitMemory,
+} from '../game/npc/npcMemory';
+import type { DialogueChoice, NpcMemoryMap } from '../game/npc/npcTypes';
+import {
+  applyGarageRepairService,
+  CHACHA_CHAI_MENU,
+  getWorkStepsForNpc,
+  KIRANA_COUNTER_ITEMS,
+  type ChaiMenuItem,
+  type GarageServiceId,
+  type KiranaCounterItem,
+} from '../game/npc/npcWorkActivities';
+import {
   getVehicleSpec,
   paintVehicleColor,
   purchaseVehicleFromCatalog,
@@ -67,6 +88,9 @@ export interface ActiveDialogue {
   lines: DialogueLineRecord[];
   lineIndex: number;
   missionNote?: string;
+  choices: DialogueChoice[];
+  activeServicePanel: 'none' | 'chai_counter' | 'kirana_counter' | 'garage_counter';
+  workStatus?: { label: string; hindiLabel: string } | null;
 }
 
 export interface InteractionTarget {
@@ -160,6 +184,13 @@ export interface GameStoreState {
   transactions: TransactionRecord[];
   unlockedChapters: string[];
   npcVisitCounts: Record<string, number>;
+  npcMemory: NpcMemoryMap;
+  kiranaInventory: Record<string, number>;
+  pendingNpcServiceAnim: {
+    npcId: string;
+    kind: 'serve_chai' | 'weigh_pack' | 'repair_bike';
+    ts: number;
+  } | null;
   interactionTarget: InteractionTarget | null;
   toast: ToastNotice | null;
 
@@ -254,7 +285,12 @@ export interface GameStoreState {
   // Wardrobe
   equipWardrobe: (slot: 'outfit' | 'accessory', itemId: string) => void;
 
-  openDialogue: (npcId: string) => void;
+  openDialogue: (npcId: string, workStatus?: { label: string; hindiLabel: string } | null) => void;
+  selectDialogueChoice: (choiceId: string) => void;
+  orderChaiFromChacha: (chaiId: ChaiMenuItem['id']) => { ok: boolean; reason?: string };
+  buyKiranaCounterItem: (itemId: KiranaCounterItem['id']) => { ok: boolean; reason?: string };
+  performGarageRepair: (serviceId: GarageServiceId) => { ok: boolean; reason?: string };
+  clearNpcServiceAnim: () => void;
   advanceDialogue: () => void;
   closeDialogue: () => void;
   playCurrentDialogueVoice: () => void;
@@ -346,6 +382,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   ],
   unlockedChapters: ['Chapter 1: Homecoming'],
   npcVisitCounts: {},
+  npcMemory: {},
+  kiranaInventory: {},
+  pendingNpcServiceAnim: null,
   interactionTarget: null,
   toast: null,
   combat: createIdleCombatState(),
@@ -513,6 +552,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       ],
       unlockedChapters: ['Chapter 1: Homecoming'],
       npcVisitCounts: {},
+      npcMemory: {},
+      kiranaInventory: {},
+      pendingNpcServiceAnim: null,
       interactionTarget: null,
       toast: {
         id: Date.now(),
@@ -580,6 +622,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       dayNumber: save.dayNumber,
       transactions: save.transactions,
       unlockedChapters: save.unlockedChapters,
+      npcMemory: save.npcMemory ?? {},
+      kiranaInventory: save.kiranaInventory ?? {},
+      pendingNpcServiceAnim: null,
       combat: createIdleCombatState(),
       race: createIdleRaceState(),
       settings: { ...DEFAULT_SETTINGS, ...save.settings },
@@ -633,6 +678,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       dayNumber: s.dayNumber,
       transactions: s.transactions,
       unlockedChapters: s.unlockedChapters,
+      npcMemory: s.npcMemory,
+      kiranaInventory: s.kiranaInventory,
       settings: s.settings,
     };
     try {
@@ -1216,7 +1263,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }));
   },
 
-  openDialogue: (npcId) => {
+  openDialogue: (npcId, workStatus = null) => {
     const npc = NPCS.find((n) => n.id === npcId);
     if (!npc) return;
     if (typeof document !== 'undefined') {
@@ -1231,20 +1278,42 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const missionJustCompleted = nextCompletedCount > prevCompletedCount;
 
     const prevVisit = get().npcVisitCounts[npcId] ?? 0;
-    const lines = selectNpcDialogueSequence({
+    const rawLines = selectNpcDialogueSequence({
       npcId,
       missions: updatedMissions,
       visitCount: prevVisit,
       missionJustCompleted,
       isShopkeeper: npc.isShopkeeper,
     });
+    const lines = rawLines.map((l) => ({
+      ...l,
+      ...inferDialogueLineAnimation(l, npc),
+    }));
+
+    const curState = get();
+    const nextMemory = recordNpcVisitMemory(
+      curState.npcMemory,
+      npcId,
+      curState.dayNumber,
+      curState.worldTimeHours,
+    );
+    const entry = getNpcMemoryEntry(nextMemory, npcId);
+    const choices = buildNpcDialogueChoices({
+      npc,
+      missions: updatedMissions,
+      memory: entry,
+    });
 
     set((s) => ({
       npcVisitCounts: { ...s.npcVisitCounts, [npcId]: prevVisit + 1 },
+      npcMemory: nextMemory,
       activeDialogue: {
         npc,
         lines,
         lineIndex: 0,
+        choices,
+        activeServicePanel: 'none',
+        workStatus,
         missionNote: missionJustCompleted
           ? 'Mission Completed!'
           : missionChanged
@@ -1265,6 +1334,328 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
     }
   },
+
+  selectDialogueChoice: (choiceId) => {
+    const state = get();
+    const dlg = state.activeDialogue;
+    if (!dlg) return;
+    const choice = dlg.choices.find((c) => c.id === choiceId);
+    if (!choice) return;
+
+    if (choice.actionType === 'close') {
+      get().closeDialogue();
+      return;
+    }
+    if (choice.actionType === 'open_shop') {
+      get().closeDialogue();
+      get().setShopOpen(true);
+      return;
+    }
+    if (choice.actionType === 'open_showroom') {
+      get().closeDialogue();
+      get().setShowroomOpen(true);
+      return;
+    }
+
+    const nextMemory = recordNpcTopicMemory(state.npcMemory, dlg.npc.id, choice.category);
+    const entry = getNpcMemoryEntry(nextMemory, dlg.npc.id);
+    const workSteps = getWorkStepsForNpc(dlg.npc.id);
+    const matchedStep =
+      workSteps && dlg.workStatus
+        ? workSteps.find((w) => w.label === dlg.workStatus?.label) ?? workSteps[0]
+        : workSteps?.[0] ?? null;
+
+    const lines = buildChoiceResponseLines({
+      npc: dlg.npc,
+      choice,
+      missions: state.missions,
+      memory: entry,
+      reputationXp: state.reputationXp,
+      worldTimeHours: state.worldTimeHours,
+      dayNumber: state.dayNumber,
+      currentWorkStep: matchedStep,
+      activeVehicleId: state.activeVehicleId,
+      vehicleHealth: state.vehicleHealth,
+      vehicleEnergy: state.vehicleEnergy,
+    });
+
+    const nextPanel: ActiveDialogue['activeServicePanel'] =
+      choice.actionType === 'chai_counter'
+        ? 'chai_counter'
+        : choice.actionType === 'kirana_counter'
+          ? 'kirana_counter'
+          : choice.actionType === 'garage_counter'
+            ? 'garage_counter'
+            : 'none';
+
+    set({
+      npcMemory: nextMemory,
+      activeDialogue: {
+        ...dlg,
+        lines,
+        lineIndex: 0,
+        activeServicePanel: nextPanel,
+      },
+    });
+
+    const first = lines[0];
+    if (first) {
+      void npcVoiceManager.playLine({
+        line: first,
+        language: state.settings.voiceLanguage,
+        voiceEnabled: state.settings.voiceEnabled && !state.settings.muted,
+        volume: state.settings.muted ? 0 : state.settings.masterVolume * state.settings.voiceVolume,
+        userGesture: true,
+      });
+    }
+  },
+
+  orderChaiFromChacha: (chaiId) => {
+    const s = get();
+    const chai = CHACHA_CHAI_MENU.find((c) => c.id === chaiId) ?? CHACHA_CHAI_MENU[0];
+    if (s.wallet < chai.price) {
+      set({
+        toast: {
+          id: Date.now(),
+          title: 'Insufficient Coins',
+          detail: `Need ₹${chai.price} for ${chai.name}.`,
+          tone: 'red',
+        },
+      });
+      return { ok: false, reason: `Need ₹${chai.price}` };
+    }
+
+    const newWallet = s.wallet - chai.price;
+    const nextHealth = Math.min(s.maxHealth, s.health + chai.healthRestore);
+    const nextStamina = Math.min(s.maxStamina, s.stamina + chai.staminaRestore);
+    const nextMemory = recordNpcServiceTransaction(s.npcMemory, 'chacha_ram', 'chai', chai.name);
+    const dlg = s.activeDialogue;
+
+    const servedLine: DialogueLineRecord = {
+      npcId: 'chacha_ram',
+      npcName: 'Chacha Ram',
+      dialogueId: 'chacha_served_chai',
+      category: 'shop',
+      hindiText: `यह लो बेटा, तुम्हारी गरमा-गरम ${chai.hindiName} तैयार है! आराम से पियो और तरोताज़ा हो जाओ।`,
+      englishText: `Here you go son, fresh steaming ${chai.name}! Sip it hot and recharge your energy.`,
+      hinglishText: `Yeh lo beta, tumhari garma-garam ${chai.name} taiyar hai! Mast piyo!`,
+      voiceAssetPath: '',
+      emotion: 'warm',
+      speakingSpeed: 0.96,
+      subtitleTimingMs: 2800,
+      gesture: 'pour_tea',
+      expression: 'happy',
+      lookTarget: 'player',
+    };
+
+    set({
+      wallet: newWallet,
+      health: nextHealth,
+      stamina: nextStamina,
+      npcMemory: nextMemory,
+      pendingNpcServiceAnim: { npcId: 'chacha_ram', kind: 'serve_chai', ts: Date.now() },
+      transactions: [
+        {
+          id: `tx_chai_${Date.now()}`,
+          timestamp: formatClockTime(s.worldTimeHours),
+          title: `Chacha Tapri: ${chai.name}`,
+          amount: -chai.price,
+          balanceAfter: newWallet,
+        },
+        ...s.transactions,
+      ],
+      activeDialogue: dlg ? { ...dlg, lines: [servedLine], lineIndex: 0 } : null,
+      toast: {
+        id: Date.now(),
+        title: `Served ${chai.name}`,
+        detail: `+${chai.healthRestore} HP · +${chai.staminaRestore} Stamina · -₹${chai.price}`,
+        tone: 'green',
+      },
+    });
+
+    get().dispatchMissionEvent({
+      type: 'activity',
+      activityId: 'tea_brew',
+      countDelta: 1,
+      won: true,
+    });
+
+    void npcVoiceManager.playLine({
+      line: servedLine,
+      language: s.settings.voiceLanguage,
+      voiceEnabled: s.settings.voiceEnabled && !s.settings.muted,
+      volume: s.settings.muted ? 0 : s.settings.masterVolume * s.settings.voiceVolume,
+      userGesture: true,
+    });
+    return { ok: true };
+  },
+
+  buyKiranaCounterItem: (itemId) => {
+    const s = get();
+    const item = KIRANA_COUNTER_ITEMS.find((i) => i.id === itemId) ?? KIRANA_COUNTER_ITEMS[0];
+    if (s.wallet < item.price) {
+      set({
+        toast: {
+          id: Date.now(),
+          title: 'Insufficient Coins',
+          detail: `Need ₹${item.price} for ${item.name}.`,
+          tone: 'red',
+        },
+      });
+      return { ok: false, reason: `Need ₹${item.price}` };
+    }
+
+    const newWallet = s.wallet - item.price;
+    const nextHealth = Math.min(s.maxHealth, s.health + item.healthRestore);
+    const nextStamina = Math.min(s.maxStamina, s.stamina + item.staminaRestore);
+    const nextInv = item.addsToBag
+      ? { ...s.kiranaInventory, [item.id]: (s.kiranaInventory[item.id] ?? 0) + 1 }
+      : s.kiranaInventory;
+    const nextMemory = recordNpcServiceTransaction(s.npcMemory, 'lala_gupta', 'groceries', item.name);
+    const dlg = s.activeDialogue;
+
+    const packedLine: DialogueLineRecord = {
+      npcId: 'lala_gupta',
+      npcName: 'Lala Gupta',
+      dialogueId: 'gupta_packed_order',
+      category: 'shop',
+      hindiText: `हाँ भाई, तराज़ू से पूरा ${item.hindiName} तौलकर झोले में रख दिया है! बहुत बढ़िया!`,
+      englishText: `Done brother—I weighed a full ${item.name} cleanly on the scale and packed it into your bag!`,
+      hinglishText: `Haan bhai, abhi tol kar ${item.name} aapke jhole mein pack kar diya hai!`,
+      voiceAssetPath: '',
+      emotion: 'energetic',
+      speakingSpeed: 1.0,
+      subtitleTimingMs: 2800,
+      gesture: 'weigh_scale',
+      expression: 'happy',
+      lookTarget: 'work',
+    };
+
+    set({
+      wallet: newWallet,
+      health: nextHealth,
+      stamina: nextStamina,
+      kiranaInventory: nextInv,
+      npcMemory: nextMemory,
+      pendingNpcServiceAnim: { npcId: 'lala_gupta', kind: 'weigh_pack', ts: Date.now() },
+      transactions: [
+        {
+          id: `tx_kirana_${Date.now()}`,
+          timestamp: formatClockTime(s.worldTimeHours),
+          title: `Gupta Kirana: ${item.name}`,
+          amount: -item.price,
+          balanceAfter: newWallet,
+        },
+        ...s.transactions,
+      ],
+      activeDialogue: dlg ? { ...dlg, lines: [packedLine], lineIndex: 0 } : null,
+      toast: {
+        id: Date.now(),
+        title: `Packed ${item.name}`,
+        detail: item.addsToBag
+          ? `Added to Jhola Bag (x${nextInv[item.id]}) · -₹${item.price}`
+          : `Fresh snack enjoyed! +${item.staminaRestore} Stamina`,
+        tone: 'green',
+      },
+    });
+
+    void npcVoiceManager.playLine({
+      line: packedLine,
+      language: s.settings.voiceLanguage,
+      voiceEnabled: s.settings.voiceEnabled && !s.settings.muted,
+      volume: s.settings.muted ? 0 : s.settings.masterVolume * s.settings.voiceVolume,
+      userGesture: true,
+    });
+    return { ok: true };
+  },
+
+  performGarageRepair: (serviceId) => {
+    const s = get();
+    const targetVehId = s.activeFleetVehicleId ?? s.activeVehicleId;
+    const res = applyGarageRepairService({
+      vehicleId: targetVehId,
+      serviceId,
+      wallet: s.wallet,
+      vehicleHealth: s.vehicleHealth,
+      vehicleEnergy: s.vehicleEnergy,
+    });
+
+    if (!res.ok) {
+      set({
+        toast: {
+          id: Date.now(),
+          title: 'Repair Declined',
+          detail: res.reason,
+          tone: 'red',
+        },
+      });
+      return { ok: false, reason: res.reason };
+    }
+
+    const nextMemory = recordNpcServiceTransaction(
+      s.npcMemory,
+      'mechanic_raju',
+      'repair',
+      res.service.name,
+    );
+    const dlg = s.activeDialogue;
+    const newHealthVal = res.newHealth[targetVehId] ?? 100;
+    const newEnergyVal = res.newEnergy[targetVehId] ?? 100;
+
+    const repairedLine: DialogueLineRecord = {
+      npcId: 'mechanic_raju',
+      npcName: 'Mechanic Raju',
+      dialogueId: 'raju_repair_done',
+      category: 'shop',
+      hindiText: `हो गया उस्ताद! ${res.service.hindiName} पूरा हुआ—अब गाड़ी ${newHealthVal}% कंडीशन और ${newEnergyVal}% फ्यूल पर एकदम दहाड़ेगी!`,
+      englishText: `All tuned up! ${res.service.name} complete—vehicle is now at ${newHealthVal}% condition and ${newEnergyVal}% fuel!`,
+      hinglishText: `Ho gaya hero! ${res.service.name} done—ab bike ${newHealthVal}% condition pe ekdum makkhan chalegi!`,
+      voiceAssetPath: '',
+      emotion: 'celebratory',
+      speakingSpeed: 1.02,
+      subtitleTimingMs: 2800,
+      gesture: 'thumbs_up',
+      expression: 'happy',
+      lookTarget: 'vehicle',
+    };
+
+    set({
+      wallet: res.newWallet,
+      vehicleHealth: res.newHealth,
+      vehicleEnergy: res.newEnergy,
+      fleetEnergyPct: newEnergyVal,
+      npcMemory: nextMemory,
+      pendingNpcServiceAnim: { npcId: 'mechanic_raju', kind: 'repair_bike', ts: Date.now() },
+      transactions: [
+        {
+          id: `tx_garage_${Date.now()}`,
+          timestamp: formatClockTime(s.worldTimeHours),
+          title: `Vishwakarma Garage: ${res.service.name}`,
+          amount: -res.service.cost,
+          balanceAfter: res.newWallet,
+        },
+        ...s.transactions,
+      ],
+      activeDialogue: dlg ? { ...dlg, lines: [repairedLine], lineIndex: 0 } : null,
+      toast: {
+        id: Date.now(),
+        title: `${res.service.name} Complete`,
+        detail: `Condition ${newHealthVal}% · Fuel ${newEnergyVal}% · -₹${res.service.cost}`,
+        tone: 'green',
+      },
+    });
+
+    void npcVoiceManager.playLine({
+      line: repairedLine,
+      language: s.settings.voiceLanguage,
+      voiceEnabled: s.settings.voiceEnabled && !s.settings.muted,
+      volume: s.settings.muted ? 0 : s.settings.masterVolume * s.settings.voiceVolume,
+      userGesture: true,
+    });
+    return { ok: true };
+  },
+
+  clearNpcServiceAnim: () => set({ pendingNpcServiceAnim: null }),
 
   advanceDialogue: () => {
     const dlg = get().activeDialogue;

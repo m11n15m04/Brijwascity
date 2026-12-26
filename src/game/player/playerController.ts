@@ -13,6 +13,10 @@ import {
   type CharacterLocomotionState,
 } from './characterLocomotion';
 import { computeTerrainSlopeSin } from '../vehicles/motorcyclePhysics';
+import {
+  computePedalLimbAngles,
+  type RiderPostureType,
+} from '../vehicles/vehicleSeating';
 
 export interface PlayerMoveInput {
   moveX: number; // -1..1 (A/D or joystick X)
@@ -511,6 +515,18 @@ export class PlayerController {
     this.grounded = true;
     this.locomotion = createInitialCharacterLocomotionState(yaw);
     this.locomotion.stamina = stamina;
+    this.visualRoot.visible = true;
+    this.contactShadow.visible = true;
+    if (!this.usingExternalGlb) {
+      this.hips.position.set(0, 0.86, 0);
+      this.hips.rotation.set(0, 0, 0);
+      this.chest.rotation.set(0, 0, 0);
+      this.headGroup.rotation.set(0, 0, 0);
+    }
+    this.animWeights = { idle: 1, walk: 0, run: 0, jump: 0 };
+    (Object.keys(this.actions) as AnimStateName[]).forEach((k) => {
+      this.actions[k]?.setEffectiveWeight(k === 'idle' ? 1 : 0);
+    });
     this.syncTransform();
   }
 
@@ -624,6 +640,7 @@ export class PlayerController {
     this.blendAnimations(dt, targetAnim, Math.min(1.5, horizSpeed / 6.2));
 
     if (!this.usingExternalGlb) {
+      this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, 0, 10, dt);
       if (targetAnim === 'idle') {
         this.headGroup.rotation.y = Math.sin(performance.now() * 0.0011) * 0.14;
       } else {
@@ -675,63 +692,188 @@ export class PlayerController {
     this.turbanGroup.visible = accessoryId === 'braj_turban';
   }
 
-  public syncTractorPose(tractorPos: THREE.Vector3, tractorYaw: number): void {
-    this.position.copy(tractorPos);
-    this.yaw = tractorYaw;
-    this.visualRoot.visible = true;
+  public syncVehicleSeatPose(
+    seatWorldPos: THREE.Vector3,
+    seatWorldQuat: THREE.Quaternion,
+    posture: RiderPostureType,
+    opts?: {
+      pedalPhase?: number;
+      steerAngle?: number;
+      visible?: boolean;
+    },
+  ): void {
+    const visible = opts?.visible ?? true;
+    const pedalPhase = opts?.pedalPhase ?? 0;
+    const steerAngle = opts?.steerAngle ?? 0;
+
+    this.position.copy(seatWorldPos);
+    const euler = new THREE.Euler().setFromQuaternion(seatWorldQuat, 'YXZ');
+    this.yaw = euler.y;
+
+    this.visualRoot.visible = visible;
     this.contactShadow.visible = false;
     this.visualRoot.scale.set(1, 1, 1);
 
+    // Silence locomotion mixer weights while seated so manual rider posture holds cleanly
     (Object.keys(this.actions) as AnimStateName[]).forEach((k) => {
       this.animWeights[k] = 0;
       this.actions[k]?.setEffectiveWeight(0);
     });
 
-    if (!this.usingExternalGlb) {
-      this.hips.position.set(0, 1.38, 0.32);
-      this.chest.rotation.set(0.12, 0, 0);
-      this.leftThigh.rotation.set(1.15, 0, -0.15);
-      this.rightThigh.rotation.set(1.15, 0, 0.15);
-      this.leftShin.rotation.set(-1.1, 0, 0);
-      this.rightShin.rotation.set(-1.1, 0, 0);
-      this.leftUpperArm.rotation.set(0.85, 0, 0.16);
-      this.rightUpperArm.rotation.set(0.85, 0, -0.16);
+    if (!this.usingExternalGlb && visible) {
+      this.hips.position.set(0, 0, 0);
+      this.hips.rotation.set(0, 0, 0);
+
+      let chestX = -0.12;
+      let leftThighX = 1.25;
+      let rightThighX = 1.25;
+      let leftShinX = -1.25;
+      let rightShinX = -1.25;
+      let legSplay = 0.14;
+      let armX = 0.84;
+      let foreArmX = 0.28;
+      let armSplay = 0.14;
+
+      switch (posture) {
+        case 'motorcycle':
+          chestX = -0.32;
+          leftThighX = 0.88;
+          rightThighX = 0.88;
+          leftShinX = -1.18;
+          rightShinX = -1.18;
+          legSplay = 0.24;
+          armX = 0.88;
+          foreArmX = 0.42;
+          armSplay = 0.16;
+          break;
+        case 'scooter':
+          chestX = -0.12;
+          leftThighX = 1.25;
+          rightThighX = 1.25;
+          leftShinX = -1.25;
+          rightShinX = -1.25;
+          legSplay = 0.14;
+          armX = 0.84;
+          foreArmX = 0.26;
+          armSplay = 0.14;
+          break;
+        case 'bicycle': {
+          const pedal = computePedalLimbAngles(pedalPhase);
+          chestX = -0.34;
+          leftThighX = pedal.leftThighX;
+          rightThighX = pedal.rightThighX;
+          leftShinX = pedal.leftShinX;
+          rightShinX = pedal.rightShinX;
+          legSplay = 0.13;
+          armX = 0.82;
+          foreArmX = 0.36;
+          armSplay = 0.14;
+          break;
+        }
+        case 'cycle_rickshaw': {
+          const pedal = computePedalLimbAngles(pedalPhase);
+          chestX = -0.24;
+          leftThighX = pedal.leftThighX;
+          rightThighX = pedal.rightThighX;
+          leftShinX = pedal.leftShinX;
+          rightShinX = pedal.rightShinX;
+          legSplay = 0.14;
+          armX = 0.84;
+          foreArmX = 0.30;
+          armSplay = 0.15;
+          break;
+        }
+        case 'hand_cart':
+          chestX = -0.10;
+          leftThighX = 1.40;
+          rightThighX = 1.40;
+          leftShinX = -1.32;
+          rightShinX = -1.32;
+          legSplay = 0.14;
+          armX = 0.82;
+          foreArmX = 0.32;
+          armSplay = 0.15;
+          break;
+        case 'rickshaw_cab':
+          chestX = -0.10;
+          leftThighX = 1.34;
+          rightThighX = 1.34;
+          leftShinX = -1.32;
+          rightShinX = -1.32;
+          legSplay = 0.15;
+          armX = 0.84;
+          foreArmX = 0.26;
+          armSplay = 0.14;
+          break;
+        case 'car_driver':
+          chestX = 0.06;
+          leftThighX = 1.36;
+          rightThighX = 1.36;
+          leftShinX = -1.22;
+          rightShinX = -1.22;
+          legSplay = 0.14;
+          armX = 0.88;
+          foreArmX = 0.28;
+          armSplay = 0.10;
+          break;
+        case 'boat_pilot':
+          chestX = -0.08;
+          leftThighX = 1.30;
+          rightThighX = 1.30;
+          leftShinX = -1.24;
+          rightShinX = -1.24;
+          legSplay = 0.16;
+          armX = 0.78;
+          foreArmX = 0.32;
+          armSplay = 0.14;
+          break;
+        case 'aircraft_pilot':
+          chestX = -0.04;
+          leftThighX = 1.35;
+          rightThighX = 1.35;
+          leftShinX = -1.25;
+          rightShinX = -1.25;
+          legSplay = 0.14;
+          armX = 0.80;
+          foreArmX = 0.36;
+          armSplay = 0.12;
+          break;
+      }
+
+      const steerDiff = THREE.MathUtils.clamp(steerAngle, -0.45, 0.45) * 0.24;
+      this.chest.rotation.set(chestX, steerDiff * 0.25, 0);
+      this.headGroup.rotation.set(-chestX * 0.7, steerDiff * 0.45, 0);
+
+      this.leftThigh.rotation.set(leftThighX, 0, -legSplay);
+      this.rightThigh.rotation.set(rightThighX, 0, legSplay);
+      this.leftShin.rotation.set(leftShinX, 0, 0);
+      this.rightShin.rotation.set(rightShinX, 0, 0);
+
+      this.leftUpperArm.rotation.set(armX + steerDiff, 0, armSplay);
+      this.rightUpperArm.rotation.set(armX - steerDiff, 0, -armSplay);
+      this.leftForeArm.rotation.set(foreArmX, 0, 0);
+      this.rightForeArm.rotation.set(foreArmX, 0, 0);
     }
 
-    this.group.position.set(tractorPos.x, tractorPos.y + 0.15, tractorPos.z);
-    this.group.rotation.set(0, tractorYaw, 0);
+    this.group.position.copy(seatWorldPos);
+    this.group.quaternion.copy(seatWorldQuat);
     this.visualRoot.rotation.set(0, 0, 0);
   }
 
+  public syncTractorPose(tractorPos: THREE.Vector3, tractorYaw: number): void {
+    const pos = new THREE.Vector3(
+      tractorPos.x + Math.sin(tractorYaw) * 0.56,
+      tractorPos.y + 1.4,
+      tractorPos.z + Math.cos(tractorYaw) * 0.56,
+    );
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, tractorYaw, 0));
+    this.syncVehicleSeatPose(pos, quat, 'car_driver');
+  }
+
   public syncMountedPose(bikePos: THREE.Vector3, bikeYaw: number, leanAngle: number): void {
-    this.position.copy(bikePos);
-    this.yaw = bikeYaw;
-    this.visualRoot.visible = true;
-    this.contactShadow.visible = false;
-    this.visualRoot.scale.set(1, 1, 1);
-
-    // Silence locomotion mixer weights while seated so manual motorcycle posture holds cleanly
-    (Object.keys(this.actions) as AnimStateName[]).forEach((k) => {
-      this.animWeights[k] = 0;
-      this.actions[k]?.setEffectiveWeight(0);
-    });
-
-    if (!this.usingExternalGlb) {
-      this.hips.position.set(0, 0.72, 0.16);
-      this.chest.rotation.set(0.24, 0, 0);
-      this.leftThigh.rotation.set(0.95, 0, -0.22);
-      this.rightThigh.rotation.set(0.95, 0, 0.22);
-      this.leftShin.rotation.set(-1.15, 0, 0);
-      this.rightShin.rotation.set(-1.15, 0, 0);
-      this.leftUpperArm.rotation.set(0.65, 0, 0.18);
-      this.rightUpperArm.rotation.set(0.65, 0, -0.18);
-      this.leftForeArm.rotation.set(0.45, 0, 0);
-      this.rightForeArm.rotation.set(0.45, 0, 0);
-    }
-
-    this.group.position.set(bikePos.x, bikePos.y + 0.18, bikePos.z);
-    this.group.rotation.set(0, bikeYaw, 0);
-    this.visualRoot.rotation.set(0.06, 0, leanAngle * 0.75);
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, bikeYaw, leanAngle, 'YXZ'));
+    const offset = new THREE.Vector3(0, 0.945, 0.18).applyQuaternion(quat);
+    this.syncVehicleSeatPose(bikePos.clone().add(offset), quat, 'motorcycle');
   }
 
   public syncFleetPose(
@@ -740,31 +882,14 @@ export class PlayerController {
     pilotOffset: { y: number; z: number },
     hideInCabin: boolean,
   ): void {
-    this.position.copy(vehiclePos);
-    this.yaw = vehicleYaw;
-    this.visualRoot.visible = !hideInCabin;
-    this.contactShadow.visible = false;
-    this.visualRoot.scale.set(1, 1, 1);
-
-    (Object.keys(this.actions) as AnimStateName[]).forEach((k) => {
-      this.animWeights[k] = 0;
-      this.actions[k]?.setEffectiveWeight(0);
+    const offset = new THREE.Vector3(0, pilotOffset.y, pilotOffset.z).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      vehicleYaw,
+    );
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, vehicleYaw + Math.PI, 0));
+    this.syncVehicleSeatPose(vehiclePos.clone().add(offset), quat, 'scooter', {
+      visible: !hideInCabin,
     });
-
-    if (!this.usingExternalGlb && !hideInCabin) {
-      this.hips.position.set(0, pilotOffset.y, pilotOffset.z);
-      this.chest.rotation.set(0.14, 0, 0);
-      this.leftThigh.rotation.set(0.95, 0, -0.18);
-      this.rightThigh.rotation.set(0.95, 0, 0.18);
-      this.leftShin.rotation.set(-1.1, 0, 0);
-      this.rightShin.rotation.set(-1.1, 0, 0);
-      this.leftUpperArm.rotation.set(0.7, 0, 0.16);
-      this.rightUpperArm.rotation.set(0.7, 0, -0.16);
-    }
-
-    this.group.position.copy(vehiclePos);
-    this.group.rotation.set(0, vehicleYaw, 0);
-    this.visualRoot.rotation.set(0, 0, 0);
   }
 
   public syncTransform(): void {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type {
+  CrowdDensity,
   GraphicsQuality,
   SeasonalWaterLevel,
   VoiceLanguage,
@@ -21,6 +22,7 @@ const WATER_SEASON_CHOICES: Array<{ id: SeasonalWaterLevel; label: string }> = [
 ];
 
 const QUALITY_CHOICES: GraphicsQuality[] = ['low', 'medium', 'high'];
+const CROWD_CHOICES: CrowdDensity[] = ['low', 'medium', 'high'];
 
 export const SettingsModal: React.FC = () => {
   const settingsOpen = useGameStore((s) => s.settingsOpen);
@@ -217,6 +219,7 @@ export const SettingsModal: React.FC = () => {
                 <button
                   key={w}
                   type="button"
+                  aria-label={`Weather: ${w}`}
                   onClick={() => updateSettings({ weather: w })}
                   className={`rounded-lg border py-1.5 text-xs font-bold uppercase ${
                     settings.weather === w
@@ -239,6 +242,7 @@ export const SettingsModal: React.FC = () => {
                 <button
                   key={ws.id}
                   type="button"
+                  aria-label={`Yamuna Water Level: ${ws.label}`}
                   onClick={() => updateSettings({ waterSeason: ws.id })}
                   className={`rounded-lg border py-1.5 text-xs font-bold ${
                     settings.waterSeason === ws.id
@@ -261,6 +265,7 @@ export const SettingsModal: React.FC = () => {
                 <button
                   key={q}
                   type="button"
+                  aria-label={`Graphics Quality: ${q}`}
                   onClick={() => updateSettings({ graphicsQuality: q })}
                   className={`rounded-lg border py-1.5 text-xs font-bold uppercase ${
                     settings.graphicsQuality === q
@@ -276,6 +281,29 @@ export const SettingsModal: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-[#e6d5bc]">
+              NPC Crowd Density
+            </label>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {CROWD_CHOICES.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  aria-label={`NPC Crowd Density: ${d}`}
+                  onClick={() => updateSettings({ crowdDensity: d })}
+                  className={`rounded-lg border py-1.5 text-xs font-bold uppercase ${
+                    settings.crowdDensity === d
+                      ? 'border-[#e3a849] bg-[#e3a849] text-[#1a120b]'
+                      : 'border-[#e3a849]/30 bg-[#241a11] text-[#e6d5bc]'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#e6d5bc]">
               Mobile Touch Controls
             </label>
             <div className="mt-1.5 grid grid-cols-3 gap-2">
@@ -283,6 +311,7 @@ export const SettingsModal: React.FC = () => {
                 <button
                   key={m}
                   type="button"
+                  aria-label={`Mobile Touch Controls: ${m}`}
                   onClick={() => updateSettings({ mobileControls: m })}
                   className={`rounded-lg border py-1.5 text-xs font-bold uppercase ${
                     settings.mobileControls === m

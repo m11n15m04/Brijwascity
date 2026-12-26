@@ -13,6 +13,7 @@ import {
   type MotorcycleGear,
   type MotorcyclePhysicsState,
 } from './motorcyclePhysics';
+import { getVehicleSeatConfig } from './vehicleSeating';
 
 export interface BikeInput {
   throttle: number; // -1 (brake/reverse) .. +1 (accelerate)
@@ -23,6 +24,7 @@ export interface BikeInput {
 export class MotorcycleController {
   public group: THREE.Group;
   public chassisGroup: THREE.Group;
+  public riderSeat: THREE.Object3D;
   public frontWheel: THREE.Group;
   public rearWheel: THREE.Group;
   public handlebarGroup: THREE.Group;
@@ -51,6 +53,17 @@ export class MotorcycleController {
     this.group = new THREE.Group();
     this.chassisGroup = new THREE.Group();
     this.group.add(this.chassisGroup);
+
+    const baseSeatCfg = getVehicleSeatConfig('rajdoot_350');
+    this.riderSeat = new THREE.Object3D();
+    this.riderSeat.name = 'RiderSeat';
+    this.riderSeat.position.set(
+      baseSeatCfg.localPos.x,
+      baseSeatCfg.localPos.y,
+      baseSeatCfg.localPos.z,
+    );
+    this.riderSeat.rotation.y = baseSeatCfg.localYaw;
+    this.chassisGroup.add(this.riderSeat);
 
     const track = <T extends { dispose: () => void }>(d: T): T => {
       this.disposables.push(d);
@@ -422,6 +435,10 @@ export class MotorcycleController {
   }
 
   public applyCustomization(upgrades: string[], activeVehicleId: string): void {
+    const seatCfg = getVehicleSeatConfig(activeVehicleId);
+    this.riderSeat.position.set(seatCfg.localPos.x, seatCfg.localPos.y, seatCfg.localPos.z);
+    this.riderSeat.rotation.y = seatCfg.localYaw;
+
     if (activeVehicleId === 'chambal_cruiser') {
       this.tankMat.color.setHex(0x1b4d3e);
     } else if (upgrades.includes('bike_paint_saffron')) {
@@ -429,6 +446,15 @@ export class MotorcycleController {
     } else {
       this.tankMat.color.setHex(0xa62a20);
     }
+  }
+
+  public getRiderSeatWorldPose(outPos: THREE.Vector3, outQuat: THREE.Quaternion): {
+    steerAngle: number;
+  } {
+    this.group.updateMatrixWorld(true);
+    this.riderSeat.getWorldPosition(outPos);
+    this.riderSeat.getWorldQuaternion(outQuat);
+    return { steerAngle: this.physics.steerAngle };
   }
 
   public setState(pos: { x: number; y: number; z: number }, yaw: number): void {

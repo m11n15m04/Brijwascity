@@ -582,6 +582,64 @@ export class AudioEngine {
     this.skidGain.gain.setTargetAtTime(0.055 * intensity * vol, now, 0.035);
   }
 
+  /**
+   * Subtle, proximity-weighted WebAudio ambient sound effects for NPC daily work.
+   */
+  public playWorkSfx(
+    kind: 'tea_simmer' | 'cup_clink' | 'scale_weigh' | 'cash_bell' | 'wrench_clank' | 'air_pump',
+    proximityGain = 0.5,
+  ): void {
+    const vol = this.effectiveSfx * Math.max(0, Math.min(1, proximityGain));
+    if (vol <= 0.015) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+
+    if (kind === 'cup_clink' || kind === 'cash_bell' || kind === 'scale_weigh') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const freq = kind === 'cash_bell' ? 1480 : kind === 'scale_weigh' ? 980 : 1240;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.15, now + 0.08);
+      gain.gain.setValueAtTime(0.032 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    } else if (kind === 'wrench_clank') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.09);
+      gain.gain.setValueAtTime(0.04 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.1);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    } else {
+      // Soft breathy noise burst for tea simmering or air pump
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(kind === 'air_pump' ? 130 : 210, now);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(kind === 'air_pump' ? 780 : 1400, now);
+      filter.Q.setValueAtTime(1.5, now);
+      gain.gain.setValueAtTime(0.022 * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    }
+  }
+
   public dispose(): void {
     clearInterval(this.musicLoopTimer);
     try {

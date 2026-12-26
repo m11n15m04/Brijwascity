@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { FUEL_AND_REST_POINTS } from '../../config/brajRegionsData';
-import { BUILDINGS } from '../../config/worldData';
+import { BUILDINGS, WORLD_BOUNDS } from '../../config/worldData';
 import { useGameStore } from '../../store/gameStore';
 import { AssetManager } from '../assets/AssetManager';
 import { AudioEngine } from '../audio/audioEngine';
@@ -21,7 +21,17 @@ import { PlayerController } from '../player/playerController';
 import { FleetController } from '../vehicles/fleetController';
 import { MotorcycleController } from '../vehicles/motorcycleController';
 import { TractorController } from '../vehicles/tractorController';
-import { getWaterSurfaceY, isInSacredZone, yamunaCenterX } from '../world/brajTerrain';
+import {
+  computeSafeExitPosition,
+  getCameraBehindVehicleYaw,
+  getVehicleSeatConfig,
+} from '../vehicles/vehicleSeating';
+import {
+  BRAJ_WORLD_BOUNDS,
+  getWaterSurfaceY,
+  isInSacredZone,
+  yamunaCenterX,
+} from '../world/brajTerrain';
 import { buildIndianTownWorld, type BuiltWorld } from '../world/indianTownBuilder';
 import { createProceduralTextures, type ProceduralTextureSet } from '../world/proceduralTextures';
 
@@ -72,6 +82,8 @@ export class DesiFrontierEngine {
   private envRenderTarget: THREE.WebGLRenderTarget;
 
   private obstacles = buildingsToBoxObstacles(BUILDINGS);
+  private seatWorldPos = new THREE.Vector3();
+  private seatWorldQuat = new THREE.Quaternion();
   private isSoftwareGl: boolean;
   private frameId = 0;
   private disposed = false;
@@ -95,6 +107,10 @@ export class DesiFrontierEngine {
   private locationCheckTimer = 0;
   private lastRewardMissionCount = 0;
   private lastRewardSideCount = 0;
+  private lastCrashPos: { x: number; z: number } | null = null;
+  private lastCrashTimer = 0;
+  private lastPlayerSpeed = 0;
+  private workSfxCooldown = 0;
 
   // Input state
   private keysHeld = new Set<string>();
@@ -261,12 +277,12 @@ export class DesiFrontierEngine {
         const summonId = state.pendingSummonVehicleId;
         state.clearPendingEngineRequests();
         if (summonId === 'rajdoot_350' || summonId === 'chambal_cruiser') {
-          const sx = this.player.position.x + Math.sin(this.player.yaw) * 3.0;
-          const sz = this.player.position.z + Math.cos(this.player.yaw) * 3.0;
+          const sx = this.player.position.x - Math.sin(this.player.yaw) * 3.0;
+          const sz = this.player.position.z - Math.cos(this.player.yaw) * 3.0;
           this.bike.setState({ x: sx, y: groundHeightAt(sx, sz), z: sz }, this.player.yaw);
         } else if (summonId === 'swaraj_tractor') {
-          const sx = this.player.position.x + Math.sin(this.player.yaw) * 3.5;
-          const sz = this.player.position.z + Math.cos(this.player.yaw) * 3.5;
+          const sx = this.player.position.x - Math.sin(this.player.yaw) * 3.5;
+          const sz = this.player.position.z - Math.cos(this.player.yaw) * 3.5;
           this.tractor.setState({ x: sx, y: groundHeightAt(sx, sz), z: sz }, this.player.yaw);
         } else {
           this.fleet.summonVehicleNearPlayer(
@@ -283,6 +299,15 @@ export class DesiFrontierEngine {
         const target = state.pendingTeleportTarget;
         state.clearPendingEngineRequests();
         this.teleportPlayer(target.x, target.z, target.yaw ?? 0);
+      }
+
+      if (state.pendingNpcServiceAnim) {
+        const svc = state.pendingNpcServiceAnim;
+        state.clearNpcServiceAnim();
+        this.npcs.triggerServiceOneShot(svc.npcId, svc.kind, 3.2);
+        if (svc.kind === 'serve_chai') this.audio.playWorkSfx('cup_clink', 0.85);
+        else if (svc.kind === 'weigh_pack') this.audio.playWorkSfx('scale_weigh', 0.85);
+        else if (svc.kind === 'repair_bike') this.audio.playWorkSfx('wrench_clank', 0.85);
       }
 
       // Reward chime when story or side mission completes
@@ -337,10 +362,25 @@ export class DesiFrontierEngine {
   }
 
   private getActiveFocusYaw(): number {
-    if (this.isRiding) return this.bike.yaw;
-    if (this.isDrivingTractor) return this.tractor.yaw;
+    if (this.isRiding) {
+      return getCameraBehindVehicleYaw(
+        this.bike.yaw,
+        getVehicleSeatConfig(useGameStore.getState().activeVehicleId).forwardAxis,
+      );
+    }
+    if (this.isDrivingTractor) {
+      return getCameraBehindVehicleYaw(
+        this.tractor.yaw,
+        getVehicleSeatConfig('swaraj_tractor').forwardAxis,
+      );
+    }
     const fleetActor = this.fleet.getActor(this.activeFleetVehicleId);
-    if (fleetActor) return fleetActor.yaw;
+    if (fleetActor) {
+      return getCameraBehindVehicleYaw(
+        fleetActor.yaw,
+        getVehicleSeatConfig(fleetActor.spec.id).forwardAxis,
+      );
+    }
     return this.player.yaw;
   }
 
@@ -469,6 +509,16 @@ export class DesiFrontierEngine {
     if (e.code === 'KeyG' && !state.activeDialogue && !state.activeActivity) {
       e.preventDefault();
       state.setShowroomOpen(!state.showroomOpen);
+      return;
+    }
+
+    if (state.activeDialogue && /^Digit[1-6]$/.test(e.code)) {
+      const idx = Number(e.code.replace('Digit', '')) - 1;
+      const choice = state.activeDialogue.choices[idx];
+      if (choice) {
+        e.preventDefault();
+        state.selectDialogueChoice(choice.id);
+      }
       return;
     }
 
@@ -752,40 +802,48 @@ export class DesiFrontierEngine {
     this.audio.playInteraction();
 
     if (target.type === 'motorcycle') {
+      const bikeSeatCfg = getVehicleSeatConfig(state.activeVehicleId);
       if (target.id === 'mount') {
         this.isRiding = true;
         this.isDrivingTractor = false;
         this.activeFleetVehicleId = null;
         this.fleet.setActiveVehicle(null);
-        this.camRig.yaw = this.bike.yaw;
+        this.camRig.yaw = getCameraBehindVehicleYaw(this.bike.yaw, bikeSeatCfg.forwardAxis);
       } else {
         this.isRiding = false;
-        const leftX = Math.cos(this.bike.yaw) * -1.15;
-        const leftZ = -Math.sin(this.bike.yaw) * -1.15;
-        this.player.position.set(
-          this.bike.position.x + leftX,
-          groundHeightAt(this.bike.position.x + leftX, this.bike.position.z + leftZ),
-          this.bike.position.z + leftZ,
-        );
-        this.player.syncTransform();
+        const safeExit = computeSafeExitPosition({
+          vehicleX: this.bike.position.x,
+          vehicleZ: this.bike.position.z,
+          vehicleYaw: this.bike.yaw,
+          seatConfig: bikeSeatCfg,
+          obstacles: this.obstacles,
+          worldHalfLimit: WORLD_BOUNDS.playableHalfSize,
+          waterSeason: state.settings.waterSeason,
+          sampleGroundY: groundHeightAt,
+        });
+        this.player.setState(safeExit, this.bike.yaw, this.player.health, this.player.stamina);
       }
     } else if (target.type === 'tractor') {
+      const tractorSeatCfg = getVehicleSeatConfig('swaraj_tractor');
       if (target.id === 'mount_tractor') {
         this.isDrivingTractor = true;
         this.isRiding = false;
         this.activeFleetVehicleId = null;
         this.fleet.setActiveVehicle(null);
-        this.camRig.yaw = this.tractor.yaw;
+        this.camRig.yaw = getCameraBehindVehicleYaw(this.tractor.yaw, tractorSeatCfg.forwardAxis);
       } else {
         this.isDrivingTractor = false;
-        const leftX = Math.cos(this.tractor.yaw) * -1.85;
-        const leftZ = -Math.sin(this.tractor.yaw) * -1.85;
-        this.player.position.set(
-          this.tractor.position.x + leftX,
-          groundHeightAt(this.tractor.position.x + leftX, this.tractor.position.z + leftZ),
-          this.tractor.position.z + leftZ,
-        );
-        this.player.syncTransform();
+        const safeExit = computeSafeExitPosition({
+          vehicleX: this.tractor.position.x,
+          vehicleZ: this.tractor.position.z,
+          vehicleYaw: this.tractor.yaw,
+          seatConfig: tractorSeatCfg,
+          obstacles: this.obstacles,
+          worldHalfLimit: WORLD_BOUNDS.playableHalfSize,
+          waterSeason: state.settings.waterSeason,
+          sampleGroundY: groundHeightAt,
+        });
+        this.player.setState(safeExit, this.tractor.yaw, this.player.health, this.player.stamina);
       }
     } else if (target.type === 'fleet') {
       if (target.id === 'dismount_fleet') {
@@ -799,17 +857,32 @@ export class DesiFrontierEngine {
             );
             return;
           }
-          let outX = current.position.x + Math.cos(current.yaw) * -2.1;
-          let outZ = current.position.z - Math.sin(current.yaw) * -2.1;
+          const seatCfg = getVehicleSeatConfig(current.spec.id);
+          const playerFacingYaw = getCameraBehindVehicleYaw(current.yaw, seatCfg.forwardAxis);
           if (current.spec.category === 'water') {
             // Safely place disembarking passenger onto nearest bank instead of deep channel
             const center = yamunaCenterX(current.position.z);
-            outX = current.position.x >= center ? center + 32 : center - 32;
-            outZ = current.position.z;
+            const outX = current.position.x >= center ? center + 32 : center - 32;
+            const outZ = current.position.z;
+            this.player.setState(
+              { x: outX, y: groundHeightAt(outX, outZ), z: outZ },
+              playerFacingYaw,
+              this.player.health,
+              this.player.stamina,
+            );
+          } else {
+            const safeExit = computeSafeExitPosition({
+              vehicleX: current.position.x,
+              vehicleZ: current.position.z,
+              vehicleYaw: current.yaw,
+              seatConfig: seatCfg,
+              obstacles: this.obstacles,
+              worldHalfLimit: BRAJ_WORLD_BOUNDS.playableHalfSize,
+              waterSeason: state.settings.waterSeason,
+              sampleGroundY: groundHeightAt,
+            });
+            this.player.setState(safeExit, playerFacingYaw, this.player.health, this.player.stamina);
           }
-          this.player.position.set(outX, groundHeightAt(outX, outZ), outZ);
-          this.player.visualRoot.visible = true;
-          this.player.syncTransform();
         }
         this.activeFleetVehicleId = null;
         this.fleetAltitude = 0;
@@ -821,7 +894,8 @@ export class DesiFrontierEngine {
           this.isRiding = false;
           this.isDrivingTractor = false;
           this.fleet.setActiveVehicle(actor.spec.id);
-          this.camRig.yaw = actor.yaw;
+          const seatCfg = getVehicleSeatConfig(actor.spec.id);
+          this.camRig.yaw = getCameraBehindVehicleYaw(actor.yaw, seatCfg.forwardAxis);
           if (actor.spec.category === 'air') {
             state.showToast(
               actor.spec.name,
@@ -880,7 +954,13 @@ export class DesiFrontierEngine {
         state.openActivity(target.id);
       }
     } else if (target.type === 'npc') {
-      state.openDialogue(target.id);
+      const work = this.npcs.getActorWorkSummary(target.id);
+      state.openDialogue(
+        target.id,
+        work?.stepLabel && work?.hindiStepLabel
+          ? { label: work.stepLabel, hindiLabel: work.hindiStepLabel }
+          : null,
+      );
     }
   }
 
@@ -1040,6 +1120,10 @@ export class DesiFrontierEngine {
         (impactSpeed) => {
           this.camRig.addTrauma(Math.min(0.65, impactSpeed * 0.05));
           this.audio.playImpact(impactSpeed * 0.12);
+          if (impactSpeed > 4.5) {
+            this.lastCrashPos = { x: this.bike.position.x, z: this.bike.position.z };
+            this.lastCrashTimer = 2.4;
+          }
         },
         waterSeason,
       );
@@ -1057,7 +1141,13 @@ export class DesiFrontierEngine {
       this.lastBikeRpmPct = Math.round(bikeRes.rpmNorm * 100);
       this.fleetAltitude = 0;
       stepDistMoved = bikeRes.distanceMoved;
-      this.player.syncMountedPose(this.bike.position, this.bike.yaw, this.bike.leanAngle);
+      const bikeSeatPose = this.bike.getRiderSeatWorldPose(this.seatWorldPos, this.seatWorldQuat);
+      this.player.syncVehicleSeatPose(
+        this.seatWorldPos,
+        this.seatWorldQuat,
+        getVehicleSeatConfig(state.activeVehicleId).posture,
+        { steerAngle: bikeSeatPose.steerAngle, visible: true },
+      );
       this.audio.updateMotorcycleEngine(dt, {
         active: true,
         rpm: bikeRes.rpm,
@@ -1113,7 +1203,14 @@ export class DesiFrontierEngine {
       this.lastBikeRpmPct = Math.min(100, Math.round(tRes.speedKmh * 2.5));
       this.fleetAltitude = 0;
       stepDistMoved = tRes.distanceMoved;
-      this.player.syncTractorPose(this.tractor.position, this.tractor.yaw);
+      const tractorSeatPose = this.tractor.getRiderSeatWorldPose(
+        this.seatWorldPos,
+        this.seatWorldQuat,
+      );
+      this.player.syncVehicleSeatPose(this.seatWorldPos, this.seatWorldQuat, 'car_driver', {
+        steerAngle: tractorSeatPose.steerAngle,
+        visible: true,
+      });
       this.audio.updateMotorcycleEngine(dt, {
         active: true,
         rpm: 900 + tRes.speedKmh * 75,
@@ -1147,6 +1244,13 @@ export class DesiFrontierEngine {
         (impactSpeed) => {
           this.camRig.addTrauma(Math.min(0.6, impactSpeed * 0.04));
           this.audio.playImpact(impactSpeed * 0.1);
+          if (impactSpeed > 4.0) {
+            const actor = this.fleet.getActor(this.activeFleetVehicleId);
+            if (actor) {
+              this.lastCrashPos = { x: actor.position.x, z: actor.position.z };
+              this.lastCrashTimer = 2.4;
+            }
+          }
         },
       );
       this.lastSpeedKmh = fleetRes.speedKmh;
@@ -1158,9 +1262,16 @@ export class DesiFrontierEngine {
 
       const actor = this.fleet.getActor(this.activeFleetVehicleId);
       if (actor) {
-        const hideInCabin =
-          actor.spec.category === 'four_wheeler' || actor.spec.category === 'air';
-        this.player.syncFleetPose(actor.position, actor.yaw, actor.pilotOffset, hideInCabin);
+        const seatPose = this.fleet.getRiderSeatWorldPose(
+          actor,
+          this.seatWorldPos,
+          this.seatWorldQuat,
+        );
+        this.player.syncVehicleSeatPose(this.seatWorldPos, this.seatWorldQuat, seatPose.posture, {
+          pedalPhase: seatPose.pedalPhase,
+          steerAngle: seatPose.steerAngle,
+          visible: true,
+        });
         const powered = actor.spec.energyType === 'fuel' || actor.spec.energyType === 'avgas';
         this.audio.updateMotorcycleEngine(dt, {
           active: powered,
@@ -1289,12 +1400,44 @@ export class DesiFrontierEngine {
       this.world.questBeacon.visible = false;
     }
 
+    if (this.lastCrashTimer > 0) {
+      this.lastCrashTimer = Math.max(0, this.lastCrashTimer - dt);
+      if (this.lastCrashTimer <= 0) this.lastCrashPos = null;
+    }
+    if (this.workSfxCooldown > 0) {
+      this.workSfxCooldown = Math.max(0, this.workSfxCooldown - dt);
+    }
+
+    const activePlayerSpeed =
+      this.isRiding || this.isDrivingTractor || Boolean(this.activeFleetVehicleId)
+        ? this.lastSpeedKmh / 3.6
+        : dt > 0.001
+          ? stepDistMoved / dt
+          : 0;
+    this.lastPlayerSpeed = activePlayerSpeed;
+
+    const latestDlg = state.activeDialogue;
+    const latestDlgLine = latestDlg
+      ? latestDlg.lines[Math.min(latestDlg.lineIndex, Math.max(0, latestDlg.lines.length - 1))]
+      : null;
+
+    const vehicleAvoidPoints = [
+      { id: 'bike', x: this.bike.position.x, z: this.bike.position.z, speedKmh: this.isRiding ? this.lastSpeedKmh : 0 },
+      { id: 'tractor', x: this.tractor.position.x, z: this.tractor.position.z, speedKmh: this.isDrivingTractor ? this.lastSpeedKmh : 0 },
+      ...this.fleet.actors.map((fv) => ({
+        id: fv.spec.id,
+        x: fv.position.x,
+        z: fv.position.z,
+        speedKmh: fv.spec.id === this.activeFleetVehicleId ? this.lastSpeedKmh : 0,
+      })),
+    ];
+
     const latestCombat = useGameStore.getState().combat;
     this.npcs.update(
       dt,
       this.player.position,
       activeTargetNpcId,
-      state.activeDialogue?.npc.id,
+      latestDlg?.npc.id,
       this.worldTimeHours,
       npcVoiceManager.getSnapshot(),
       {
@@ -1305,6 +1448,29 @@ export class DesiFrontierEngine {
         defeated: latestCombat.defeated,
       },
       this.hornActive,
+      {
+        obstacles: this.obstacles,
+        vehicles: vehicleAvoidPoints,
+        playerSpeed: this.lastPlayerSpeed,
+        recentCrashPos: this.lastCrashPos,
+        reputationXp: state.reputationXp,
+        crowdDensity: state.settings.crowdDensity,
+        dialogueCue:
+          latestDlg && latestDlgLine
+            ? {
+                npcId: latestDlg.npc.id,
+                gesture: latestDlgLine.gesture,
+                expression: latestDlgLine.expression,
+                lookTarget: latestDlgLine.lookTarget,
+              }
+            : null,
+        onWorkSfx: (ev) => {
+          if (this.workSfxCooldown <= 0) {
+            this.workSfxCooldown = 1.6;
+            this.audio.playWorkSfx(ev.kind, ev.gain);
+          }
+        },
+      },
     );
 
     // Mission progression & regional discovery checks
@@ -1364,13 +1530,7 @@ export class DesiFrontierEngine {
       waterSeason,
       state.settings.graphicsQuality,
     );
-    const activeTargetYaw = this.isRiding
-      ? this.bike.yaw
-      : this.isDrivingTractor
-        ? this.tractor.yaw
-        : activeFleetActor
-          ? activeFleetActor.yaw
-          : this.player.yaw;
+    const activeTargetYaw = this.getActiveFocusYaw();
     this.camRig.updateFollow(
       dt,
       focusPos,

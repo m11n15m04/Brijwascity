@@ -13,7 +13,10 @@ import {
   type SideMissionRuntimeState,
 } from '../game/missions/missionManager';
 
-export const SAVE_VERSION = 3;
+import { migrateNpcMemoryMap } from '../game/npc/npcMemory';
+import type { NpcMemoryMap } from '../game/npc/npcTypes';
+
+export const SAVE_VERSION = 4;
 const DB_NAME = 'desi_frontier_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'saves';
@@ -57,6 +60,8 @@ export interface SaveGamePayload {
   dayNumber: number;
   transactions: TransactionRecord[];
   unlockedChapters: string[];
+  npcMemory?: NpcMemoryMap;
+  kiranaInventory?: Record<string, number>;
   settings: GameSettings;
 }
 
@@ -123,7 +128,22 @@ export function migrateSavePayload(raw: Partial<SaveGamePayload>): SaveGamePaylo
       Array.isArray(raw.unlockedChapters) && raw.unlockedChapters.length > 0
         ? raw.unlockedChapters
         : ['Chapter 1: Homecoming'],
-    settings: { ...DEFAULT_SETTINGS, ...rawSettings, graphicsQuality: normalizedQuality },
+    npcMemory: migrateNpcMemoryMap(raw.npcMemory),
+    kiranaInventory:
+      raw.kiranaInventory && typeof raw.kiranaInventory === 'object'
+        ? (raw.kiranaInventory as Record<string, number>)
+        : {},
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...rawSettings,
+      graphicsQuality: normalizedQuality,
+      crowdDensity:
+        rawSettings.crowdDensity === 'low' ||
+        rawSettings.crowdDensity === 'medium' ||
+        rawSettings.crowdDensity === 'high'
+          ? rawSettings.crowdDensity
+          : DEFAULT_SETTINGS.crowdDensity,
+    },
   };
 }
 

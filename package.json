@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/game/physics/collisionMath.test.ts src/game/missions/missionLogic.test.ts src/game/combat/combatSystem.test.ts src/game/progression/reputationSystem.test.ts src/game/npc/npcBehavior.test.ts src/config/dialogueData.test.ts src/game/audio/npcVoiceLogic.test.ts src/game/world/brajTerrain.test.ts src/game/vehicles/vehicleCatalog.test.ts src/game/vehicles/motorcyclePhysics.test.ts src/game/player/characterLocomotion.test.ts"
+    "test": "tsx --test src/game/physics/collisionMath.test.ts src/game/missions/missionLogic.test.ts src/game/combat/combatSystem.test.ts src/game/progression/reputationSystem.test.ts src/game/npc/npcBehavior.test.ts src/game/npc/livingNpc.test.ts src/config/dialogueData.test.ts src/game/audio/npcVoiceLogic.test.ts src/game/world/brajTerrain.test.ts src/game/vehicles/vehicleCatalog.test.ts src/game/vehicles/motorcyclePhysics.test.ts src/game/player/characterLocomotion.test.ts src/game/vehicles/vehicleSeating.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

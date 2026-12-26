@@ -2,6 +2,7 @@ export type GamePhase = 'title' | 'playing' | 'paused';
 export type WeatherType = 'clear' | 'haze' | 'rain';
 export type SeasonalWaterLevel = 'normal' | 'monsoon_high' | 'low_season';
 export type GraphicsQuality = 'high' | 'medium' | 'low';
+export type CrowdDensity = 'low' | 'medium' | 'high';
 export type VoiceLanguage = 'hi' | 'en' | 'hinglish';
 
 export type RegionId = 'mathura' | 'vrindavan' | 'gokul' | 'govardhan';
@@ -35,6 +36,7 @@ export interface GameSettings {
   mobileControls: 'auto' | 'on' | 'off';
   timeSpeed: number; // 1 = normal (24 in-game mins per real min)
   graphicsQuality: GraphicsQuality;
+  crowdDensity: CrowdDensity;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -53,6 +55,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   mobileControls: 'auto',
   timeSpeed: 1,
   graphicsQuality: 'high',
+  crowdDensity: 'high',
 };
 
 export const INITIAL_PLAYER_STATE = {

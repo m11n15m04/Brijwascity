@@ -61,7 +61,7 @@ export function resolveCircleObstacles(
   x: number,
   z: number,
   radius: number,
-  obstacles: BoxObstacle[],
+  obstacles: readonly BoxObstacle[],
   worldHalfLimit: number,
   waterGuard?: {
     prevX: number;

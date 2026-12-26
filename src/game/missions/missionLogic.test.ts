@@ -6,7 +6,7 @@ import {
   startCheckpointRace,
   stepCheckpointRace,
 } from '../activities/activitySystem';
-import { migrateSavePayload } from '../../services/saveService';
+import { migrateSavePayload, SAVE_VERSION } from '../../services/saveService';
 import {
   advanceMissionOnEvent,
   createInitialMissionStates,
@@ -173,7 +173,7 @@ test('legacy v1 save migrates cleanly into v3 12-mission & 22-side-mission struc
     missions: legacySaved,
     settings: { ...DEFAULT_SETTINGS, graphicsQuality: 'balanced' as unknown as 'medium' },
   });
-  assert.equal(migratedPayload.version, 3);
+  assert.equal(migratedPayload.version, SAVE_VERSION);
   assert.equal(migratedPayload.wallet, 4200);
   assert.equal(migratedPayload.missions.length, 12);
   assert.equal(migratedPayload.sideMissions.length, 22);
