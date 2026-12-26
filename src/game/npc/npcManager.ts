@@ -309,6 +309,7 @@ export class NpcManager {
       shockwaveRadius: number;
       defeated: boolean;
     },
+    hornActive = false,
   ): void {
     const t = performance.now() * 0.001;
     const pace = getNpcDailyPace(worldTimeHours);
@@ -344,8 +345,13 @@ export class NpcManager {
       const targetMouthY = isVoiceActive ? 0.28 + (voiceCue?.mouthOpen ?? 0.4) * 0.85 : 0.28;
       a.mouthMesh.scale.y = THREE.MathUtils.damp(a.mouthMesh.scale.y, targetMouthY, 18, dt);
 
-      if (talkingNpcId === a.def.id || (distToPlayer < 4.2 && a.def.behavior !== 'walking')) {
-        // Face player politely when talking or near
+      const startledByHorn = hornActive && distToPlayer < 11.5 && a.def.id !== 'bhau';
+      if (
+        talkingNpcId === a.def.id ||
+        startledByHorn ||
+        (distToPlayer < 4.2 && a.def.behavior !== 'walking')
+      ) {
+        // Face player politely when talking, startled by horn, or near
         const targetYaw = Math.atan2(-(playerPos.x - a.pos.x), -(playerPos.z - a.pos.z));
         let diff = targetYaw - a.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;

@@ -7,12 +7,19 @@ import {
   type BoxObstacle,
 } from '../physics/collisionMath';
 import { WORLD_BOUNDS } from '../../config/worldData';
+import {
+  createInitialCharacterLocomotionState,
+  stepCharacterLocomotion,
+  type CharacterLocomotionState,
+} from './characterLocomotion';
+import { computeTerrainSlopeSin } from '../vehicles/motorcyclePhysics';
 
 export interface PlayerMoveInput {
   moveX: number; // -1..1 (A/D or joystick X)
   moveY: number; // -1..1 (W=+1 forward, S=-1 back)
   sprint: boolean;
   jumpJustPressed: boolean;
+  jumpHeld?: boolean;
   cameraYaw: number;
 }
 
@@ -137,8 +144,7 @@ export class PlayerController {
   public stamina = 100;
 
   private grounded = true;
-  private coyoteTimer = 0;
-  private jumpBufferTimer = 0;
+  private locomotion: CharacterLocomotionState = createInitialCharacterLocomotionState(-0.34);
   private stepClock = 0;
   private scaleY = 1;
   private scaleXZ = 1;
@@ -503,6 +509,8 @@ export class PlayerController {
     this.stamina = stamina;
     this.velocity.set(0, 0, 0);
     this.grounded = true;
+    this.locomotion = createInitialCharacterLocomotionState(yaw);
+    this.locomotion.stamina = stamina;
     this.syncTransform();
   }
 
@@ -513,60 +521,48 @@ export class PlayerController {
     onJump?: () => void,
     onFootstep?: () => void,
     waterSeason: SeasonalWaterLevel = 'normal',
+    onLand?: (impactSpeed: number) => void,
   ): { distanceMoved: number; collided: boolean; waterBlocked?: boolean } {
     this.visualRoot.visible = true;
     this.contactShadow.visible = true;
     if (!this.usingExternalGlb) this.hips.visible = true;
 
-    if (input.jumpJustPressed) {
-      this.jumpBufferTimer = 0.12;
-    } else {
-      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
-    }
+    const wasGrounded = this.grounded;
+    this.locomotion.grounded = this.grounded;
+    this.locomotion.yaw = this.yaw;
+    this.locomotion.stamina = this.stamina;
+    this.locomotion.velX = this.velocity.x;
+    this.locomotion.velY = this.velocity.y;
+    this.locomotion.velZ = this.velocity.z;
 
-    if (this.grounded) {
-      this.coyoteTimer = 0.1;
-    } else {
-      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
-    }
+    const uphillSlopeSin = computeTerrainSlopeSin(
+      this.position.x,
+      this.position.z,
+      this.yaw,
+      groundHeightAt,
+    );
 
-    const hasMove = Math.abs(input.moveX) > 0.05 || Math.abs(input.moveY) > 0.05;
-    const isSprinting = hasMove && input.sprint && this.stamina > 2;
+    const stepRes = stepCharacterLocomotion(this.locomotion, {
+      dt,
+      moveX: input.moveX,
+      moveY: input.moveY,
+      sprint: input.sprint,
+      jumpJustPressed: input.jumpJustPressed,
+      jumpHeld: input.jumpHeld ?? input.jumpJustPressed,
+      cameraYaw: input.cameraYaw,
+      uphillSlopeSin,
+    });
 
-    if (isSprinting) {
-      this.stamina = Math.max(0, this.stamina - 22 * dt);
-    } else {
-      this.stamina = Math.min(100, this.stamina + 16 * dt);
-    }
+    this.stamina = this.locomotion.stamina;
+    this.yaw = this.locomotion.yaw;
+    this.velocity.set(this.locomotion.velX, this.locomotion.velY, this.locomotion.velZ);
 
-    const targetSpeed = !hasMove ? 0 : isSprinting ? 10.8 : 6.2;
-
-    const sinY = Math.sin(input.cameraYaw);
-    const cosY = Math.cos(input.cameraYaw);
-    let wishX = -sinY * input.moveY + cosY * input.moveX;
-    let wishZ = -cosY * input.moveY - sinY * input.moveX;
-    const wishLen = Math.hypot(wishX, wishZ);
-    if (wishLen > 1e-4) {
-      wishX /= wishLen;
-      wishZ /= wishLen;
-    }
-
-    const accel = this.grounded ? 16 : 6;
-    const dampFactor = 1 - Math.exp(-accel * dt);
-    this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, wishX * targetSpeed, dampFactor);
-    this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, wishZ * targetSpeed, dampFactor);
-
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.velocity.y = 8.2;
+    if (stepRes.jumped) {
       this.grounded = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-      this.scaleXZ = 0.86;
-      this.scaleY = 1.16;
+      this.scaleXZ = 0.85;
+      this.scaleY = 1.17;
       onJump?.();
     }
-
-    this.velocity.y -= 22.0 * dt;
 
     const prevX = this.position.x;
     const prevZ = this.position.z;
@@ -587,11 +583,19 @@ export class PlayerController {
 
     const floorY = groundHeightAt(this.position.x, this.position.z);
     this.position.y += this.velocity.y * dt;
+
+    // Ground landing + smooth downhill slope snap without jitter
     if (this.position.y <= floorY) {
-      if (!this.grounded && this.velocity.y < -3.5) {
+      const impactSpeed = -this.velocity.y;
+      if (!wasGrounded && impactSpeed > 3.2) {
         this.scaleXZ = 1.18;
-        this.scaleY = 0.84;
+        this.scaleY = 0.83;
+        onLand?.(Math.min(2, impactSpeed / 8));
       }
+      this.position.y = floorY;
+      this.velocity.y = 0;
+      this.grounded = true;
+    } else if (wasGrounded && this.velocity.y <= 0 && this.position.y - floorY <= 0.24) {
       this.position.y = floorY;
       this.velocity.y = 0;
       this.grounded = true;
@@ -600,14 +604,6 @@ export class PlayerController {
     }
 
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (hasMove && horizSpeed > 0.35) {
-      const targetYaw = Math.atan2(-this.velocity.x, -this.velocity.z);
-      let diff = targetYaw - this.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.yaw += diff * (1 - Math.exp(-12 * dt));
-    }
-
     const distStep = Math.hypot(this.position.x - prevX, this.position.z - prevZ);
 
     // Footstep cadence synced to ground movement
@@ -649,6 +645,7 @@ export class PlayerController {
     }
 
     this.syncTransform();
+    this.visualRoot.rotation.z = this.locomotion.bankAngle;
     return { distanceMoved: distStep, collided: col.collided, waterBlocked: col.waterBlocked };
   }
 

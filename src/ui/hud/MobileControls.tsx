@@ -209,6 +209,38 @@ export const MobileControls: React.FC<MobileControlsProps> = ({ engineRef }) => 
           </div>
         )}
 
+        {inVehicle && (
+          <div className="flex items-center gap-2">
+            {isRiding && (
+              <button
+                type="button"
+                onTouchStart={() => engineRef.current?.setMobileHandbrake(true)}
+                onTouchEnd={() => engineRef.current?.setMobileHandbrake(false)}
+                onTouchCancel={() => engineRef.current?.setMobileHandbrake(false)}
+                onPointerDown={() => engineRef.current?.setMobileHandbrake(true)}
+                onPointerUp={() => engineRef.current?.setMobileHandbrake(false)}
+                onPointerLeave={() => engineRef.current?.setMobileHandbrake(false)}
+                className="h-10 rounded-full border border-[#f5ca7b]/60 bg-[#2b1f15]/90 px-3 text-[11px] font-extrabold text-[#f5ca7b]"
+              >
+                DRIFT
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Vehicle horn"
+              onTouchStart={() => engineRef.current?.setMobileHorn(true)}
+              onTouchEnd={() => engineRef.current?.setMobileHorn(false)}
+              onTouchCancel={() => engineRef.current?.setMobileHorn(false)}
+              onPointerDown={() => engineRef.current?.setMobileHorn(true)}
+              onPointerUp={() => engineRef.current?.setMobileHorn(false)}
+              onPointerLeave={() => engineRef.current?.setMobileHorn(false)}
+              className="h-10 rounded-full border border-[#ffd88a]/70 bg-[#3a2812]/90 px-3.5 text-[11px] font-extrabold text-[#ffd88a]"
+            >
+              HORN
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center gap-2.5">
           {(combat.active || interactionTarget?.type === 'combat') && (
             <button

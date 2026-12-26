@@ -129,6 +129,9 @@ export interface GameStoreState {
   fleetAltitude: number;
   fleetEnergyPct: number;
   speedKmh: number;
+  vehicleGear: number | 'R';
+  vehicleRpmPct: number;
+  hornActive: boolean;
   motorcyclePos: { x: number; y: number; z: number };
   motorcycleYaw: number;
   tractorPos: { x: number; y: number; z: number };
@@ -200,6 +203,9 @@ export interface GameStoreState {
     fleetAltitude: number;
     fleetEnergyPct: number;
     speedKmh: number;
+    vehicleGear?: number | 'R';
+    vehicleRpmPct?: number;
+    hornActive?: boolean;
     motorcyclePos: { x: number; y: number; z: number };
     motorcycleYaw: number;
     tractorPos: { x: number; y: number; z: number };
@@ -302,6 +308,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   fleetAltitude: 0,
   fleetEnergyPct: 100,
   speedKmh: 0,
+  vehicleGear: 1,
+  vehicleRpmPct: 0,
+  hornActive: false,
   motorcyclePos: { x: MOTORCYCLE_SPAWN.x, y: MOTORCYCLE_SPAWN.y, z: MOTORCYCLE_SPAWN.z },
   motorcycleYaw: MOTORCYCLE_SPAWN.yaw,
   tractorPos: { x: TRACTOR_SPAWN.x, y: TRACTOR_SPAWN.y, z: TRACTOR_SPAWN.z },
@@ -465,6 +474,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       fleetAltitude: 0,
       fleetEnergyPct: 100,
       speedKmh: 0,
+      vehicleGear: 1,
+      vehicleRpmPct: 0,
+      hornActive: false,
       motorcyclePos: { x: MOTORCYCLE_SPAWN.x, y: MOTORCYCLE_SPAWN.y, z: MOTORCYCLE_SPAWN.z },
       motorcycleYaw: MOTORCYCLE_SPAWN.yaw,
       tractorPos: { x: TRACTOR_SPAWN.x, y: TRACTOR_SPAWN.y, z: TRACTOR_SPAWN.z },
@@ -560,6 +572,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       tractorPos: save.tractorPos,
       tractorYaw: save.tractorYaw,
       isDrivingTractor: save.isDrivingTractor,
+      speedKmh: 0,
+      vehicleGear: 1,
+      vehicleRpmPct: 0,
+      hornActive: false,
       worldTimeHours: save.worldTimeHours,
       dayNumber: save.dayNumber,
       transactions: save.transactions,
@@ -668,6 +684,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       fleetAltitude: data.fleetAltitude,
       fleetEnergyPct: data.fleetEnergyPct,
       speedKmh: data.speedKmh,
+      vehicleGear: data.vehicleGear ?? 1,
+      vehicleRpmPct: data.vehicleRpmPct ?? 0,
+      hornActive: data.hornActive ?? false,
       motorcyclePos: data.motorcyclePos,
       motorcycleYaw: data.motorcycleYaw,
       tractorPos: data.tractorPos,

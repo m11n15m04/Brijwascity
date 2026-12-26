@@ -6,10 +6,18 @@ import {
   resolveCircleObstacles,
   type BoxObstacle,
 } from '../physics/collisionMath';
+import {
+  computeTerrainSlopeSin,
+  createInitialMotorcyclePhysicsState,
+  stepMotorcyclePhysics,
+  type MotorcycleGear,
+  type MotorcyclePhysicsState,
+} from './motorcyclePhysics';
 
 export interface BikeInput {
   throttle: number; // -1 (brake/reverse) .. +1 (accelerate)
   steer: number; // -1 (left) .. +1 (right)
+  handbrake?: boolean;
 }
 
 export class MotorcycleController {
@@ -20,6 +28,7 @@ export class MotorcycleController {
   public handlebarGroup: THREE.Group;
   private sideStand: THREE.Mesh;
   private headlightMat: THREE.MeshStandardMaterial;
+  private tailLightMat: THREE.MeshStandardMaterial;
   private headlightBeam: THREE.Mesh;
   private tankMat: THREE.MeshPhysicalMaterial;
 
@@ -27,6 +36,13 @@ export class MotorcycleController {
   public yaw = MOTORCYCLE_SPAWN.yaw;
   public forwardSpeed = 0; // m/s
   public leanAngle = 0;
+  public pitchAngle = 0;
+  public suspensionOffset = 0;
+  public rpm = 1100;
+  public gear: MotorcycleGear = 1;
+  private physics: MotorcyclePhysicsState = createInitialMotorcyclePhysicsState(MOTORCYCLE_SPAWN.yaw);
+  private prevGroundY = MOTORCYCLE_SPAWN.y;
+  private idleVibPhase = 0;
   private wheelSpin = 0;
   private radius = 0.85;
   private disposables: Array<{ dispose: () => void }> = [];
@@ -257,9 +273,12 @@ export class MotorcycleController {
     const rearFender = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.06, 0.5)), this.tankMat);
     rearFender.position.set(0, 0.72, 0.76);
     rearFender.rotation.x = -0.38;
+    this.tailLightMat = track(
+      new THREE.MeshStandardMaterial({ color: 0xcc2222, emissive: 0xff2222, emissiveIntensity: 0.75 }),
+    );
     const tailLight = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.11, 0.075, 0.075)),
-      track(new THREE.MeshStandardMaterial({ color: 0xcc2222, emissive: 0xff2222, emissiveIntensity: 0.75 })),
+      this.tailLightMat,
     );
     tailLight.position.set(0, 0.74, 0.96);
     const plate = new THREE.Mesh(
@@ -417,6 +436,12 @@ export class MotorcycleController {
     this.yaw = yaw;
     this.forwardSpeed = 0;
     this.leanAngle = 0;
+    this.pitchAngle = 0;
+    this.suspensionOffset = 0;
+    this.rpm = 1100;
+    this.gear = 1;
+    this.physics = createInitialMotorcyclePhysicsState(yaw);
+    this.prevGroundY = pos.y;
     this.syncTransform();
   }
 
@@ -430,67 +455,67 @@ export class MotorcycleController {
     obstacles: BoxObstacle[],
     onCrash?: (speed: number) => void,
     waterSeason: SeasonalWaterLevel = 'normal',
-  ): { distanceMoved: number; speedKmh: number; collided: boolean; waterBlocked?: boolean } {
+  ): {
+    distanceMoved: number;
+    speedKmh: number;
+    rpm: number;
+    rpmNorm: number;
+    gear: MotorcycleGear;
+    gearChanged: 'up' | 'down' | null;
+    isBraking: boolean;
+    isDrifting: boolean;
+    skidIntensity: number;
+    throttleLoad: number;
+    collided: boolean;
+    waterBlocked?: boolean;
+  } {
     this.headlightMat.emissiveIntensity = isRidden || isNight ? 1.9 : 0.28;
     this.headlightBeam.visible = isNight && isRidden;
     // Tuck side stand up while riding, deploy when parked
     this.sideStand.rotation.x = THREE.MathUtils.damp(this.sideStand.rotation.x, isRidden ? 1.35 : 0.05, 10, dt);
 
     const hasTune = upgrades.includes('engine_tune');
-    const isCruiser = activeVehicleId === 'chambal_cruiser';
-    const maxForwardSpeed = (isCruiser ? 24 : 19.5) * (hasTune ? 1.22 : 1.0);
-    const maxReverseSpeed = -4.5;
-    const accelRate = (isCruiser ? 14 : 11.5) * (hasTune ? 1.2 : 1.0);
-    const brakeRate = 22.0;
+    this.physics.yaw = this.yaw;
+    this.physics.forwardSpeed = this.forwardSpeed;
 
-    if (isRidden) {
-      if (input.throttle > 0.05) {
-        this.forwardSpeed += accelRate * input.throttle * dt;
-      } else if (input.throttle < -0.05) {
-        if (this.forwardSpeed > 0.5) {
-          this.forwardSpeed -= brakeRate * Math.abs(input.throttle) * dt;
-        } else {
-          this.forwardSpeed -= 5.5 * Math.abs(input.throttle) * dt;
-        }
-      } else {
-        this.forwardSpeed *= Math.exp(-1.8 * dt);
-      }
+    const slopeSin = computeTerrainSlopeSin(
+      this.position.x,
+      this.position.z,
+      this.yaw,
+      groundHeightAt,
+    );
+    const groundDeltaY = this.position.y - this.prevGroundY;
+    this.prevGroundY = this.position.y;
 
-      this.forwardSpeed = THREE.MathUtils.clamp(
-        this.forwardSpeed,
-        maxReverseSpeed,
-        maxForwardSpeed,
-      );
+    const physRes = stepMotorcyclePhysics(this.physics, {
+      dt,
+      throttle: input.throttle,
+      steer: input.steer,
+      handbrake: Boolean(input.handbrake),
+      isRidden,
+      activeVehicleId,
+      hasEngineTune: hasTune,
+      terrainSlopeSin: slopeSin,
+      groundDeltaY,
+    });
 
-      const speedFactor = Math.min(1, Math.abs(this.forwardSpeed) / 3.5);
-      const steerDir = this.forwardSpeed >= -0.1 ? 1 : -1;
-      const turnRate = 2.35 * speedFactor * steerDir;
-      this.yaw -= input.steer * turnRate * dt;
+    this.forwardSpeed = this.physics.forwardSpeed;
+    this.yaw = this.physics.yaw;
+    this.leanAngle = this.physics.leanAngle;
+    this.pitchAngle = this.physics.pitchAngle;
+    this.suspensionOffset = this.physics.suspensionOffset;
+    this.rpm = physRes.rpm;
+    this.gear = physRes.gear;
 
-      const targetLean = -input.steer * 0.34 * speedFactor;
-      this.leanAngle = THREE.MathUtils.damp(this.leanAngle, targetLean, 9, dt);
-      this.handlebarGroup.rotation.y = THREE.MathUtils.damp(
-        this.handlebarGroup.rotation.y,
-        -input.steer * 0.38,
-        12,
-        dt,
-      );
-    } else {
-      this.forwardSpeed *= Math.exp(-5.0 * dt);
-      this.leanAngle = THREE.MathUtils.damp(this.leanAngle, 0.09, 8, dt);
-      this.handlebarGroup.rotation.y = THREE.MathUtils.damp(
-        this.handlebarGroup.rotation.y,
-        0.22,
-        8,
-        dt,
-      );
-    }
+    this.handlebarGroup.rotation.y = this.physics.steerAngle;
+    this.tailLightMat.emissiveIntensity = physRes.isBraking ? 2.8 : isNight || isRidden ? 0.85 : 0.35;
 
     const prevX = this.position.x;
     const prevZ = this.position.z;
 
-    const dirX = -Math.sin(this.yaw);
-    const dirZ = -Math.cos(this.yaw);
+    const moveHeading = this.yaw + this.physics.driftSlip * 0.65;
+    const dirX = -Math.sin(moveHeading);
+    const dirZ = -Math.cos(moveHeading);
     const nextX = this.position.x + dirX * this.forwardSpeed * dt;
     const nextZ = this.position.z + dirZ * this.forwardSpeed * dt;
 
@@ -508,9 +533,12 @@ export class MotorcycleController {
 
     if (col.collided && Math.abs(this.forwardSpeed) > 4.5) {
       onCrash?.(Math.abs(this.forwardSpeed));
+      this.physics.suspensionVelocity -= Math.min(1.6, Math.abs(this.forwardSpeed) * 0.12);
       this.forwardSpeed *= -0.25;
+      this.physics.forwardSpeed = this.forwardSpeed;
     } else if (col.collided) {
       this.forwardSpeed *= 0.4;
+      this.physics.forwardSpeed = this.forwardSpeed;
     }
 
     const distMoved = Math.hypot(this.position.x - prevX, this.position.z - prevZ);
@@ -519,19 +547,34 @@ export class MotorcycleController {
     this.frontWheel.rotation.x = this.wheelSpin;
     this.rearWheel.rotation.x = this.wheelSpin;
 
-    this.syncTransform();
+    // Subtle idle cylinder thump vibration when mounted
+    if (isRidden) {
+      this.idleVibPhase += dt * (24 + physRes.rpmNorm * 34);
+    }
+
+    this.syncTransform(isRidden);
     return {
       distanceMoved: distMoved,
-      speedKmh: Math.round(Math.abs(this.forwardSpeed) * 3.6),
+      speedKmh: physRes.speedKmh,
+      rpm: physRes.rpm,
+      rpmNorm: physRes.rpmNorm,
+      gear: physRes.gear,
+      gearChanged: physRes.gearChanged,
+      isBraking: physRes.isBraking,
+      isDrifting: physRes.isDrifting,
+      skidIntensity: physRes.skidIntensity,
+      throttleLoad: physRes.throttleLoad,
       collided: col.collided,
       waterBlocked: col.waterBlocked,
     };
   }
 
-  public syncTransform(): void {
+  public syncTransform(isRidden = false): void {
     this.group.position.copy(this.position);
     this.group.rotation.set(0, this.yaw, 0);
-    this.chassisGroup.rotation.set(0, 0, this.leanAngle);
+    const idleBuzz = isRidden ? Math.sin(this.idleVibPhase) * 0.004 : 0;
+    this.chassisGroup.position.y = this.suspensionOffset + idleBuzz;
+    this.chassisGroup.rotation.set(this.pitchAngle, 0, this.leanAngle);
   }
 
   public dispose(): void {

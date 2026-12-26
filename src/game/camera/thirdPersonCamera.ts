@@ -14,6 +14,7 @@ export class ThirdPersonCamera {
   private raycaster = new THREE.Raycaster();
   private trauma = 0;
   private titleTime = 0;
+  private manualRotateCooldown = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(58, aspect, 0.2, 960);
@@ -25,6 +26,7 @@ export class ThirdPersonCamera {
   }
 
   public rotate(deltaX: number, deltaY: number, sensitivity: number): void {
+    this.manualRotateCooldown = 1.05;
     this.yaw -= deltaX * 0.0042 * sensitivity;
     this.pitch = THREE.MathUtils.clamp(
       this.pitch + deltaY * 0.0032 * sensitivity,
@@ -71,9 +73,22 @@ export class ThirdPersonCamera {
     occluders: THREE.Object3D[],
     extraDistance = 0,
     anchorHeightOffset = 0,
+    targetYaw?: number,
+    leanAngle = 0,
   ): void {
+    this.manualRotateCooldown = Math.max(0, this.manualRotateCooldown - dt);
+
+    // Gentle chase-camera alignment behind vehicle when moving without manual mouse drag
+    if (isRiding && targetYaw !== undefined && speedKmh > 5 && this.manualRotateCooldown <= 0) {
+      let diff = targetYaw - this.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const followLambda = 1.6 + Math.min(2.2, speedKmh * 0.04);
+      this.yaw += diff * (1 - Math.exp(-followLambda * dt));
+    }
+
     // Dynamic speed FOV kick
-    const targetFov = isRiding ? 58 + Math.min(14, speedKmh * 0.14) : 58;
+    const targetFov = isRiding ? 58 + Math.min(15, speedKmh * 0.16) : 58;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
@@ -124,6 +139,10 @@ export class ThirdPersonCamera {
 
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLook);
+
+    if (isRiding && Math.abs(leanAngle) > 0.01) {
+      this.camera.rotation.z += leanAngle * 0.045;
+    }
 
     // Trauma shake
     if (this.trauma > 0.001) {

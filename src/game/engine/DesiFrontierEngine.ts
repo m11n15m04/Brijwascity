@@ -87,6 +87,9 @@ export class DesiFrontierEngine {
   private fleetAltitude = 0;
   private fleetEnergyPct = 100;
   private lastSpeedKmh = 0;
+  private lastBikeGear: number | 'R' = 1;
+  private lastBikeRpmPct = 0;
+  private hornActive = false;
   private telemetryTimer = 0;
   private missionMoveAccum = 0;
   private locationCheckTimer = 0;
@@ -106,6 +109,8 @@ export class DesiFrontierEngine {
   private mobileThrottle = 0;
   private mobileAscend = false;
   private mobileDescend = false;
+  private mobileHorn = false;
+  private mobileHandbrake = false;
 
   // Pooled Dust/Exhaust Particle Ring Buffer
   private dustCount = 36;
@@ -511,6 +516,18 @@ export class DesiFrontierEngine {
     this.mobileThrottle = 0;
     this.mobileAscend = false;
     this.mobileDescend = false;
+    this.mobileHorn = false;
+    this.mobileHandbrake = false;
+    this.hornActive = false;
+    this.audio.setHornActive(false);
+    this.audio.updateSkidSound(false, 0);
+    this.audio.updateMotorcycleEngine(0, {
+      active: false,
+      rpm: 0,
+      rpmNorm: 0,
+      throttleLoad: 0,
+      speedKmh: 0,
+    });
   }
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -573,6 +590,15 @@ export class DesiFrontierEngine {
 
   public setMobileDescend(active: boolean): void {
     this.mobileDescend = active;
+  }
+
+  public setMobileHorn(active: boolean): void {
+    void this.audio.unlockAudio();
+    this.mobileHorn = active;
+  }
+
+  public setMobileHandbrake(active: boolean): void {
+    this.mobileHandbrake = active;
   }
 
   public triggerMobileJump(): void {
@@ -902,7 +928,16 @@ export class DesiFrontierEngine {
     }
 
     if (!isPlaying) {
-      // Paused: keep world lit & still
+      // Silence continuous vehicle loops cleanly when paused
+      this.audio.setHornActive(false);
+      this.audio.updateSkidSound(false, 0);
+      this.audio.updateMotorcycleEngine(0, {
+        active: false,
+        rpm: 0,
+        rpmNorm: 0,
+        throttleLoad: 0,
+        speedKmh: 0,
+      });
       const isNightPaused = this.worldTimeHours < 6 || this.worldTimeHours >= 18.25;
       this.dayNight.update(
         this.worldTimeHours,
@@ -983,14 +1018,20 @@ export class DesiFrontierEngine {
 
     const isNight = this.worldTimeHours < 6 || this.worldTimeHours >= 18.25;
     const waterSeason = state.settings.waterSeason;
+    const inMotorVehicle = this.isRiding || this.isDrivingTractor || Boolean(this.activeFleetVehicleId);
+    const hornRequested = !modalBlocking && inMotorVehicle && (this.keysHeld.has('KeyH') || this.mobileHorn);
+    const hornTone: 'bike' | 'heavy' = this.isDrivingTractor ? 'heavy' : 'bike';
+    this.hornActive = hornRequested;
+    this.audio.setHornActive(hornRequested, hornTone);
 
     let stepDistMoved = 0;
 
     if (this.isRiding) {
       const throttle = Math.abs(this.mobileThrottle) > 0.05 ? this.mobileThrottle : moveY;
+      const bikeHandbrake = !modalBlocking && (this.keysHeld.has('Space') || this.mobileHandbrake);
       const bikeRes = this.bike.update(
         dt,
-        { throttle, steer: moveX },
+        { throttle, steer: moveX, handbrake: bikeHandbrake },
         true,
         isNight,
         state.ownedUpgrades,
@@ -1012,25 +1053,40 @@ export class DesiFrontierEngine {
         waterSeason,
       );
       this.lastSpeedKmh = bikeRes.speedKmh;
+      this.lastBikeGear = bikeRes.gear;
+      this.lastBikeRpmPct = Math.round(bikeRes.rpmNorm * 100);
       this.fleetAltitude = 0;
       stepDistMoved = bikeRes.distanceMoved;
       this.player.syncMountedPose(this.bike.position, this.bike.yaw, this.bike.leanAngle);
-      this.audio.updateMotorcycleThump(dt, true, bikeRes.speedKmh);
+      this.audio.updateMotorcycleEngine(dt, {
+        active: true,
+        rpm: bikeRes.rpm,
+        rpmNorm: bikeRes.rpmNorm,
+        throttleLoad: bikeRes.throttleLoad,
+        speedKmh: bikeRes.speedKmh,
+        isCruiser: state.activeVehicleId === 'chambal_cruiser',
+      });
+      if (bikeRes.gearChanged) {
+        this.audio.playGearShift(bikeRes.gearChanged);
+      }
+      this.audio.updateSkidSound(bikeRes.skidIntensity > 0.12, bikeRes.skidIntensity);
 
-      if (bikeRes.speedKmh > 12) {
+      if (bikeRes.speedKmh > 12 || bikeRes.isDrifting) {
         this.dustSpawnTimer += dt;
-        if (this.dustSpawnTimer > 0.08) {
+        const dustInterval = bikeRes.isDrifting ? 0.035 : 0.08;
+        if (this.dustSpawnTimer > dustInterval) {
           this.dustSpawnTimer = 0;
           this.spawnDust(
             this.bike.position.x,
             this.bike.position.y,
             this.bike.position.z,
-            Math.sin(this.bike.yaw) * 1.2,
-            Math.cos(this.bike.yaw) * 1.2,
+            Math.sin(this.bike.yaw) * 1.4,
+            Math.cos(this.bike.yaw) * 1.4,
           );
         }
       }
     } else if (this.isDrivingTractor) {
+      this.audio.updateSkidSound(false, 0);
       this.bike.update(
         dt,
         { throttle: 0, steer: 0 },
@@ -1053,11 +1109,21 @@ export class DesiFrontierEngine {
         waterSeason,
       );
       this.lastSpeedKmh = tRes.speedKmh;
+      this.lastBikeGear = 1;
+      this.lastBikeRpmPct = Math.min(100, Math.round(tRes.speedKmh * 2.5));
       this.fleetAltitude = 0;
       stepDistMoved = tRes.distanceMoved;
       this.player.syncTractorPose(this.tractor.position, this.tractor.yaw);
-      this.audio.updateMotorcycleThump(dt, true, Math.max(8, tRes.speedKmh * 0.7));
+      this.audio.updateMotorcycleEngine(dt, {
+        active: true,
+        rpm: 900 + tRes.speedKmh * 75,
+        rpmNorm: Math.min(1, tRes.speedKmh / 35),
+        throttleLoad: Math.abs(throttle),
+        speedKmh: tRes.speedKmh,
+        isTractor: true,
+      });
     } else if (this.activeFleetVehicleId) {
+      this.audio.updateSkidSound(false, 0);
       this.bike.update(
         dt,
         { throttle: 0, steer: 0 },
@@ -1084,6 +1150,8 @@ export class DesiFrontierEngine {
         },
       );
       this.lastSpeedKmh = fleetRes.speedKmh;
+      this.lastBikeGear = 1;
+      this.lastBikeRpmPct = Math.min(100, Math.round(fleetRes.speedKmh * 1.4));
       this.fleetAltitude = fleetRes.altitude;
       this.fleetEnergyPct = fleetRes.energyPct;
       stepDistMoved = fleetRes.distanceMoved;
@@ -1093,15 +1161,25 @@ export class DesiFrontierEngine {
         const hideInCabin =
           actor.spec.category === 'four_wheeler' || actor.spec.category === 'air';
         this.player.syncFleetPose(actor.position, actor.yaw, actor.pilotOffset, hideInCabin);
-        if (actor.spec.energyType !== 'manual') {
-          this.audio.updateMotorcycleThump(
-            dt,
-            actor.spec.energyType === 'fuel' || actor.spec.energyType === 'avgas',
-            Math.max(8, fleetRes.speedKmh * 0.55),
-          );
-        }
+        const powered = actor.spec.energyType === 'fuel' || actor.spec.energyType === 'avgas';
+        this.audio.updateMotorcycleEngine(dt, {
+          active: powered,
+          rpm: 1100 + fleetRes.speedKmh * 52,
+          rpmNorm: Math.min(1, fleetRes.speedKmh / 90),
+          throttleLoad: Math.abs(throttle),
+          speedKmh: fleetRes.speedKmh,
+          isCruiser: actor.spec.category === 'four_wheeler',
+        });
       }
     } else {
+      this.audio.updateSkidSound(false, 0);
+      this.audio.updateMotorcycleEngine(dt, {
+        active: false,
+        rpm: 0,
+        rpmNorm: 0,
+        throttleLoad: 0,
+        speedKmh: 0,
+      });
       this.bike.update(
         dt,
         { throttle: 0, steer: 0 },
@@ -1123,8 +1201,11 @@ export class DesiFrontierEngine {
         waterSeason,
       );
       this.lastSpeedKmh = 0;
+      this.lastBikeGear = 1;
+      this.lastBikeRpmPct = 0;
       this.fleetAltitude = 0;
 
+      const jumpHeld = !modalBlocking && this.keysHeld.has('Space');
       const footRes = this.player.updateOnFoot(
         dt,
         {
@@ -1132,12 +1213,14 @@ export class DesiFrontierEngine {
           moveY,
           sprint: sprintHeld,
           jumpJustPressed: jumpTriggered,
+          jumpHeld,
           cameraYaw: this.camRig.yaw,
         },
         this.obstacles,
         () => this.audio.playJump(),
         () => this.audio.playFootstep(),
         waterSeason,
+        (impact) => this.audio.playLand(impact),
       );
       stepDistMoved = footRes.distanceMoved;
 
@@ -1221,6 +1304,7 @@ export class DesiFrontierEngine {
         shockwaveRadius: latestCombat.shockwaveRadius,
         defeated: latestCombat.defeated,
       },
+      this.hornActive,
     );
 
     // Mission progression & regional discovery checks
@@ -1280,6 +1364,13 @@ export class DesiFrontierEngine {
       waterSeason,
       state.settings.graphicsQuality,
     );
+    const activeTargetYaw = this.isRiding
+      ? this.bike.yaw
+      : this.isDrivingTractor
+        ? this.tractor.yaw
+        : activeFleetActor
+          ? activeFleetActor.yaw
+          : this.player.yaw;
     this.camRig.updateFollow(
       dt,
       focusPos,
@@ -1289,6 +1380,8 @@ export class DesiFrontierEngine {
       this.world.cameraOccluders,
       extraCamDist,
       anchorHeight,
+      activeTargetYaw,
+      this.isRiding ? this.bike.leanAngle : 0,
     );
 
     // Throttled HUD telemetry sync (~10Hz)
@@ -1342,6 +1435,9 @@ export class DesiFrontierEngine {
         fleetAltitude: this.fleetAltitude,
         fleetEnergyPct: this.fleetEnergyPct,
         speedKmh: this.lastSpeedKmh,
+        vehicleGear: this.lastBikeGear,
+        vehicleRpmPct: this.lastBikeRpmPct,
+        hornActive: this.hornActive,
         motorcyclePos: {
           x: Number(this.bike.position.x.toFixed(2)),
           y: Number(this.bike.position.y.toFixed(2)),

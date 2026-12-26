@@ -48,6 +48,9 @@ export const GameplayHud: React.FC<GameplayHudProps> = ({ engineRef }) => {
   const fleetAltitude = useGameStore((s) => s.fleetAltitude);
   const fleetEnergyPct = useGameStore((s) => s.fleetEnergyPct);
   const speedKmh = useGameStore((s) => s.speedKmh);
+  const vehicleGear = useGameStore((s) => s.vehicleGear);
+  const vehicleRpmPct = useGameStore((s) => s.vehicleRpmPct);
+  const hornActive = useGameStore((s) => s.hornActive);
   const activeVehicleId = useGameStore((s) => s.activeVehicleId);
   const ownedVehicles = useGameStore((s) => s.ownedVehicles);
   const missions = useGameStore((s) => s.missions);
@@ -360,11 +363,41 @@ export const GameplayHud: React.FC<GameplayHudProps> = ({ engineRef }) => {
                   ALT {fleetAltitude}m
                 </span>
               )}
+              {isRiding && (
+                <span
+                  data-testid="hud-bike-gear"
+                  className="mr-1 rounded bg-[#2c2116] px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-[#ffd88a]"
+                >
+                  G{vehicleGear}
+                </span>
+              )}
               <span className="font-mono-num text-2xl sm:text-3xl font-extrabold leading-none text-[#fff4db]">
                 {speedKmh}
               </span>
               <span className="text-[10px] font-bold text-[#cbb89d]">KM/H</span>
             </div>
+            {isRiding && (
+              <div className="mt-1.5">
+                <div className="h-1.5 w-full overflow-hidden rounded-sm bg-[#2b1f15]">
+                  <div
+                    style={{ width: `${Math.max(8, Math.min(100, vehicleRpmPct))}%` }}
+                    className={`h-full transition-all duration-75 ${
+                      vehicleRpmPct > 84
+                        ? 'bg-[#e84830]'
+                        : vehicleRpmPct > 55
+                          ? 'bg-[#e3a849]'
+                          : 'bg-[#8ee38c]'
+                    }`}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[9px] font-bold uppercase tracking-wide text-[#cbb89d]">
+                  <span className={hornActive ? 'text-[#ffd06b]' : ''}>
+                    {hornActive ? 'HORN ON' : '[H] Horn'}
+                  </span>
+                  <span>[Space] Drift</span>
+                </div>
+              </div>
+            )}
             {activeFleetSpec && activeFleetSpec.energyType !== 'manual' && (
               <div className="mt-1.5">
                 <div className="flex items-center justify-between text-[9px] font-bold uppercase text-[#bfa88a]">
