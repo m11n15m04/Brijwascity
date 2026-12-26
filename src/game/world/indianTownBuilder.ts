@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import type { GraphicsQuality, SeasonalWaterLevel } from '../../config/gameConfig';
 import {
-  BUILDINGS,
+  CORE_BUILDINGS,
   CRATE_PICKUP_POS,
   PETROL_CLUE_POS,
   ROADS,
@@ -9,7 +10,10 @@ import {
 import type { AssetManager } from '../assets/AssetManager';
 import type { DayNightSystem } from '../environment/dayNightSystem';
 import { groundHeightAt } from '../physics/collisionMath';
+import { buildBrajRegionsWorld } from './brajRegionBuilders';
+import { terrainHeightOnly } from './brajTerrain';
 import { createSignboardTexture, type ProceduralTextureSet } from './proceduralTextures';
+import { buildYamunaRiverSystem } from './yamunaRiverSystem';
 
 export interface BuiltWorld {
   root: THREE.Group;
@@ -17,6 +21,14 @@ export interface BuiltWorld {
   templeFlag: THREE.Mesh;
   questBeacon: THREE.Group;
   crateProp: THREE.Group;
+  updateWorldSystems: (
+    elapsedSec: number,
+    playerX: number,
+    playerZ: number,
+    isNight: boolean,
+    season: SeasonalWaterLevel,
+    quality: GraphicsQuality,
+  ) => void;
   dispose: () => void;
 }
 
@@ -40,15 +52,34 @@ export function buildIndianTownWorld(
   const getGeo = <T extends THREE.BufferGeometry>(key: string, factory: () => T): T =>
     assetManager.getOrCreateGeometry(key, factory);
 
-  // 1. Extended Terrain Mesh (520x520m) with procedural terrain bump
+  // 1. Extended 4-Region Braj Terrain Mesh (1440x1440m) with Govardhan Hill, Yamuna Channel & Biome Shading
   const terrainSize = WORLD_BOUNDS.terrainHalfSize * 2;
   const terrainGeo = getGeo('terrain_plane', () => {
-    const g = new THREE.PlaneGeometry(terrainSize, terrainSize, 76, 76);
+    const g = new THREE.PlaneGeometry(terrainSize, terrainSize, 140, 140);
     g.rotateX(-Math.PI / 2);
     const posAttr = g.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+    const c = new THREE.Color();
     for (let i = 0; i < posAttr.count; i++) {
-      posAttr.setY(i, groundHeightAt(posAttr.getX(i), posAttr.getZ(i)));
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      const vy = terrainHeightOnly(vx, vz);
+      posAttr.setY(i, vy);
+      if (vy > 3.2) {
+        // Govardhan rocky hillside
+        const t = Math.min(1, (vy - 3.2) / 16);
+        c.setHex(0xb89c72).lerp(new THREE.Color(0x8a6d52), t);
+      } else if (vy < -0.1) {
+        // Sandy riverbanks & Kusum Sarovar stone bed
+        c.setHex(0xc9b489);
+      } else {
+        c.setHex(0xffffff);
+      }
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
     }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     g.computeVertexNormals();
     return g;
   });
@@ -57,6 +88,7 @@ export function buildIndianTownWorld(
     () =>
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
+        vertexColors: true,
         map: textures.terrainMap,
         bumpMap: textures.terrainBump,
         bumpScale: 0.08,
@@ -68,26 +100,11 @@ export function buildIndianTownWorld(
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
 
-  // Eastern Yamuna River Water Plane + Ghat Embankment
-  const riverGeo = getGeo('river_plane', () => {
-    const g = new THREE.PlaneGeometry(46, terrainSize, 1, 1);
-    g.rotateX(-Math.PI / 2);
-    return g;
-  });
-  const riverMat = getMat(
-    'river_mat',
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: 0x2a6975,
-        roughness: 0.14,
-        metalness: 0.42,
-      }),
-  );
-  const riverMesh = new THREE.Mesh(riverGeo, riverMat);
-  riverMesh.position.set(125, -0.55, 0);
-  root.add(riverMesh);
+  // Continuous Meandering Yamuna River, Kusum Sarovar Water & 3 Bridges
+  const yamunaSystem = buildYamunaRiverSystem(assetManager, dayNight, WORLD_BOUNDS.terrainHalfSize);
+  root.add(yamunaSystem.root);
 
-  // 2. Realistic Asphalt Roads + Roughness Wear Tracks
+  // 2. Realistic Asphalt Roads + Roughness Wear Tracks (conforming cleanly to terrain elevation)
   const townRoadMat = getMat(
     'town_road_mat',
     () =>
@@ -118,15 +135,33 @@ export function buildIndianTownWorld(
   );
 
   for (const road of ROADS) {
+    // 3D bridges over Yamuna are built cleanly by yamunaRiverSystem.ts
+    if (road.id === 'yamuna_nh19_bridge_road' || road.id === 'south_bridge_road') {
+      continue;
+    }
+    const rot = road.rotationY ?? 0;
+    const yLift = road.isHighway ? 0.045 : 0.032;
     const geo = getGeo(`road_${road.id}`, () => {
-      const g = new THREE.PlaneGeometry(road.width, road.length, 1, 1);
+      const segsL = Math.max(1, Math.round(road.length / 10));
+      const g = new THREE.PlaneGeometry(road.width, road.length, 2, segsL);
       g.rotateX(-Math.PI / 2);
+      const posAttr = g.attributes.position as THREE.BufferAttribute;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+      for (let i = 0; i < posAttr.count; i++) {
+        const lx = posAttr.getX(i);
+        const lz = posAttr.getZ(i);
+        const wx = road.x + lx * cosR + lz * sinR;
+        const wz = road.z - lx * sinR + lz * cosR;
+        posAttr.setY(i, groundHeightAt(wx, wz) + yLift);
+      }
+      g.computeVertexNormals();
       return g;
     });
     const mat = road.isHighway ? highwayMat : townRoadMat;
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(road.x, road.isHighway ? 0.032 : 0.022, road.z);
-    if (road.rotationY) mesh.rotation.y = road.rotationY;
+    mesh.position.set(road.x, 0, road.z);
+    if (rot) mesh.rotation.y = rot;
     mesh.receiveShadow = true;
     root.add(mesh);
   }
@@ -286,16 +321,40 @@ export function buildIndianTownWorld(
         color: 0xffffff,
         map: textures.sandstoneMap,
         bumpMap: textures.sandstoneBump,
-        bumpScale: 0.075,
+        bumpScale: 0.08,
         roughness: 0.78,
         metalness: 0.04,
+      }),
+  );
+  const templeCarvingMat = getMat(
+    'temple_carving_mat',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.templeCarvingMap,
+        bumpMap: textures.sandstoneBump,
+        bumpScale: 0.045,
+        roughness: 0.72,
+        metalness: 0.06,
+      }),
+  );
+  const terracottaTileMat = getMat(
+    'terracotta_tile_mat',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.terracottaTileMap,
+        bumpMap: textures.terracottaTileBump,
+        bumpScale: 0.055,
+        roughness: 0.76,
+        metalness: 0.02,
       }),
   );
   const carvedTrimMat = getMat(
     'carved_trim_mat',
     () =>
       new THREE.MeshStandardMaterial({
-        color: 0xd99b66,
+        color: 0xdfa06b,
         bumpMap: textures.sandstoneBump,
         bumpScale: 0.04,
         roughness: 0.74,
@@ -306,7 +365,7 @@ export function buildIndianTownWorld(
     'brass_mat',
     () =>
       new THREE.MeshStandardMaterial({
-        color: 0xe3b242,
+        color: 0xe6b645,
         roughness: 0.22,
         metalness: 0.88,
       }),
@@ -319,6 +378,17 @@ export function buildIndianTownWorld(
         map: textures.woodMap,
         roughness: 0.74,
         metalness: 0.04,
+      }),
+  );
+  const tealWoodMat = getMat(
+    'teal_wood_mat',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0x265e64,
+        bumpMap: textures.plasterBump,
+        bumpScale: 0.02,
+        roughness: 0.68,
+        metalness: 0.05,
       }),
   );
   const shutterMat = getMat(
@@ -337,7 +407,7 @@ export function buildIndianTownWorld(
     'tin_roof_mat',
     () =>
       new THREE.MeshStandardMaterial({
-        color: 0x737e88,
+        color: 0x6f7c87,
         bumpMap: textures.shutterBump,
         bumpScale: 0.035,
         roughness: 0.42,
@@ -348,7 +418,7 @@ export function buildIndianTownWorld(
     'parapet_mat',
     () =>
       new THREE.MeshStandardMaterial({
-        color: 0xcab494,
+        color: 0xd4bd9a,
         bumpMap: textures.plasterBump,
         bumpScale: 0.02,
         roughness: 0.86,
@@ -359,15 +429,17 @@ export function buildIndianTownWorld(
     'water_tank_mat',
     () => new THREE.MeshStandardMaterial({ color: 0x1a1e23, roughness: 0.46, metalness: 0.12 }),
   );
-  const winGlassMat = getMat(
-    'win_glass_mat',
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: 0x243647,
-        roughness: 0.14,
-        metalness: 0.55,
-      }),
+  const winGlassMat = trackLocal(
+    new THREE.MeshStandardMaterial({
+      color: 0x25384a,
+      emissive: 0xffa83e,
+      emissiveIntensity: 0.05,
+      roughness: 0.16,
+      metalness: 0.52,
+    }),
   );
+  dayNight.registerLamp({ bulbMat: winGlassMat, x: 0, z: 0, maxEmissive: 0.65 });
+
   const ironGrilleMat = getMat(
     'iron_grille_mat',
     () => new THREE.MeshStandardMaterial({ color: 0x22262b, roughness: 0.45, metalness: 0.72 }),
@@ -382,19 +454,23 @@ export function buildIndianTownWorld(
         depthWrite: false,
       }),
   );
-  const diyaGlowMat = getMat(
-    'diya_glow_mat',
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: 0xffd275,
-        emissive: 0xff8c1a,
-        emissiveIntensity: 1.5,
-        roughness: 0.3,
-      }),
+  const diyaGlowMat = trackLocal(
+    new THREE.MeshStandardMaterial({
+      color: 0xffd275,
+      emissive: 0xff8c1a,
+      emissiveIntensity: 1.5,
+      roughness: 0.3,
+    }),
   );
+  dayNight.registerLamp({ bulbMat: diyaGlowMat, x: 0, z: -28, maxEmissive: 2.6 });
+
   const marigoldMat = getMat(
     'marigold_mat',
     () => new THREE.MeshStandardMaterial({ color: 0xf77f1e, roughness: 0.75 }),
+  );
+  const terracottaPotMat = getMat(
+    'terracotta_pot_mat',
+    () => new THREE.MeshStandardMaterial({ color: 0xb65d38, roughness: 0.84 }),
   );
 
   // Cached painted stucco wall materials (reused across identical colors)
@@ -419,8 +495,8 @@ export function buildIndianTownWorld(
 
   let templeFlag!: THREE.Mesh;
 
-  // 4. Build Every Structure with Authentic Indian Architectural Details
-  for (const b of BUILDINGS) {
+  // 4. Build Mathura Core Structures with Authentic Indian Architectural Details
+  for (const b of CORE_BUILDINGS) {
     const group = new THREE.Group();
     group.position.set(b.x, 0, b.z);
     if (b.facing) group.rotation.y = b.facing;
@@ -441,14 +517,20 @@ export function buildIndianTownWorld(
       plinth.castShadow = true;
       plinth.receiveShadow = true;
 
-      // Carved Cornice Molding around Plinth
+      // Carved Cornice & Lotus Frieze Band around Plinth + Sanctum
       const plinthTrim = new THREE.Mesh(
-        getGeo('temple_plinth_trim', () => new THREE.BoxGeometry(14.1, 0.22, 14.1)),
+        getGeo('temple_plinth_trim', () => new THREE.BoxGeometry(14.1, 0.24, 14.1)),
         carvedTrimMat,
       );
       plinthTrim.position.y = 1.32;
 
-      // Tiered Grand Front Steps + Flanked Balustrades
+      const sanctumFrieze = new THREE.Mesh(
+        getGeo('temple_frieze', () => new THREE.BoxGeometry(9.85, 0.72, 9.85)),
+        templeCarvingMat,
+      );
+      sanctumFrieze.position.y = 7.45;
+
+      // Tiered Grand Front Steps + Flanked Balustrades + Brass Deepstambh Lamp Pillars
       const step1 = new THREE.Mesh(
         getGeo('temple_s1', () => new THREE.BoxGeometry(5.6, 0.45, 2.4)),
         sandstoneMat,
@@ -463,10 +545,21 @@ export function buildIndianTownWorld(
       step2.receiveShadow = true;
 
       const balGeo = getGeo('temple_bal', () => new THREE.BoxGeometry(0.45, 0.85, 2.5));
+      const deepGeo = getGeo('temple_deepstambh', () => new THREE.CylinderGeometry(0.14, 0.22, 1.5, 8));
+      const bowlGeo = getGeo('temple_bowl', () => new THREE.CylinderGeometry(0.32, 0.14, 0.18, 10));
       for (const bx of [-2.85, 2.85]) {
         const bal = new THREE.Mesh(balGeo, carvedTrimMat);
         bal.position.set(bx, 0.65, 7.75);
-        group.add(bal);
+        const deepPillar = new THREE.Mesh(deepGeo, carvedTrimMat);
+        deepPillar.position.set(bx * 1.15, 0.75, 8.2);
+        const bowl = new THREE.Mesh(bowlGeo, brassMat);
+        bowl.position.set(bx * 1.15, 1.55, 8.2);
+        const flame = new THREE.Mesh(
+          getGeo('temple_flame', () => new THREE.SphereGeometry(0.14, 8, 8)),
+          diyaGlowMat,
+        );
+        flame.position.set(bx * 1.15, 1.68, 8.2);
+        group.add(bal, deepPillar, bowl, flame);
       }
 
       const sanctum = new THREE.Mesh(
@@ -478,7 +571,7 @@ export function buildIndianTownWorld(
       sanctum.receiveShadow = true;
 
       // Corner carved stone pilasters & recessed side jharokha niches with diyas
-      const pilasterGeo = getGeo('temple_pilaster', () => new THREE.BoxGeometry(0.8, 6.6, 0.8));
+      const pilasterGeo = getGeo('temple_pilaster', () => new THREE.BoxGeometry(0.85, 6.6, 0.85));
       for (const px of [-4.6, 4.6]) {
         for (const pz of [-4.6, 4.6]) {
           const pil = new THREE.Mesh(pilasterGeo, carvedTrimMat);
@@ -498,7 +591,7 @@ export function buildIndianTownWorld(
         group.add(niche, diya);
       }
 
-      // Octagonal Mandapa Pillars with Base & Capital
+      // Octagonal Mandapa Pillars with Base, Capital & Carved Arch Brackets
       const colGeo = getGeo('temple_col', () => new THREE.CylinderGeometry(0.28, 0.34, 4.2, 8));
       const capGeo = getGeo('temple_col_cap', () => new THREE.BoxGeometry(0.95, 0.35, 0.95));
       for (const [cx, cz] of [
@@ -516,6 +609,14 @@ export function buildIndianTownWorld(
         base.position.set(cx, 1.5, cz);
         group.add(col, cap, base);
       }
+
+      // Carved Toran Arch over central Mandapa entrance
+      const toranArch = new THREE.Mesh(
+        getGeo('temple_toran_arch', () => new THREE.TorusGeometry(1.5, 0.16, 8, 16, Math.PI)),
+        templeCarvingMat,
+      );
+      toranArch.position.set(0, 4.35, 6.1);
+      group.add(toranArch);
 
       const mandapaRoof = new THREE.Mesh(
         getGeo('temple_mroof', () => new THREE.BoxGeometry(8.6, 0.72, 3.8)),
@@ -546,7 +647,6 @@ export function buildIndianTownWorld(
       spire.position.y = 7.9;
       spire.castShadow = true;
 
-      // Secondary corner spirelets (Urushringa)
       const subSpireGeo = getGeo('temple_sub_spire', () => new THREE.ConeGeometry(0.95, 4.4, 8));
       for (const [sx, sz] of [
         [-3.2, -3.2],
@@ -559,7 +659,6 @@ export function buildIndianTownWorld(
         group.add(sub);
       }
 
-      // Fluted Amalaka Crown Disc
       const amalaka = new THREE.Mesh(
         getGeo('temple_amalaka', () => new THREE.TorusGeometry(1.1, 0.34, 8, 16)),
         carvedTrimMat,
@@ -567,7 +666,6 @@ export function buildIndianTownWorld(
       amalaka.rotation.x = Math.PI / 2;
       amalaka.position.y = 19.65;
 
-      // Golden Kalash Finial
       const kalashPts = [
         new THREE.Vector2(0.0, 0),
         new THREE.Vector2(0.55, 0.45),
@@ -582,7 +680,6 @@ export function buildIndianTownWorld(
       );
       kalash.position.y = 20.1;
 
-      // Saffron Temple Flag (Animated in engine tick)
       const flagPole = new THREE.Mesh(
         getGeo('temple_pole', () => new THREE.CylinderGeometry(0.06, 0.06, 3.4, 8)),
         brassMat,
@@ -603,7 +700,6 @@ export function buildIndianTownWorld(
       );
       templeFlag.position.set(0, 22.4, 0);
 
-      // Sanctum Doorway, Marigold Garland Toran & Hanging Brass Bell
       const doorway = new THREE.Mesh(
         getGeo('temple_door', () => new THREE.BoxGeometry(2.6, 3.8, 0.6)),
         getMat('temple_inner', () => new THREE.MeshStandardMaterial({ color: 0x221008, roughness: 0.95 })),
@@ -632,6 +728,7 @@ export function buildIndianTownWorld(
       group.add(
         plinth,
         plinthTrim,
+        sanctumFrieze,
         step1,
         step2,
         sanctum,
@@ -723,7 +820,7 @@ export function buildIndianTownWorld(
 
       const roof = new THREE.Mesh(
         getGeo(`stall_roof_${b.id}`, () => new THREE.BoxGeometry(b.width + 0.9, 0.16, b.depth + 1.5)),
-        tinRoofMat,
+        b.kind === 'chai_stall' ? terracottaTileMat : tinRoofMat,
       );
       roof.position.set(0, b.height * 0.92, 0.35);
       roof.rotation.x = 0.12;
@@ -752,25 +849,38 @@ export function buildIndianTownWorld(
           ),
         );
         kettle.position.set(-0.5, 1.15, b.depth * 0.28);
-        const kulhadMat = getMat(
-          'terracotta_mat',
-          () => new THREE.MeshStandardMaterial({ color: 0xb65d38, roughness: 0.85 }),
-        );
         const kulhadGeo = getGeo('kulhad_cup', () => new THREE.CylinderGeometry(0.07, 0.05, 0.12, 8));
         for (let k = 0; k < 4; k++) {
-          const cup = new THREE.Mesh(kulhadGeo, kulhadMat);
+          const cup = new THREE.Mesh(kulhadGeo, terracottaPotMat);
           cup.position.set(0.35 + (k % 2) * 0.18, 1.02 + Math.floor(k / 2) * 0.12, b.depth * 0.28);
           group.add(cup);
         }
-        group.add(kettle);
+        // Clay water matka pot & wooden bench beside Chai Tapri
+        const matka = new THREE.Mesh(
+          getGeo('clay_matka', () => new THREE.SphereGeometry(0.24, 10, 8)),
+          terracottaPotMat,
+        );
+        matka.position.set(-b.width * 0.38, 0.36, b.depth * 0.36);
+        const chaiBench = new THREE.Mesh(
+          getGeo('chai_bench', () => new THREE.BoxGeometry(1.7, 0.42, 0.52)),
+          darkWoodMat,
+        );
+        chaiBench.position.set(0.2, 0.21, b.depth * 0.72);
+        group.add(kettle, matka, chaiBench);
       } else {
-        // Dhaba Charpai Cots
+        // Dhaba Charpai Cots + Tandoor clay oven
         const cotGeo = getGeo('dhaba_cot', () => new THREE.BoxGeometry(2.1, 0.42, 1.1));
         for (const cx of [-3.2, 3.2]) {
           const cotFrame = new THREE.Mesh(cotGeo, darkWoodMat);
           cotFrame.position.set(cx, 0.25, b.depth * 0.65);
           group.add(cotFrame);
         }
+        const tandoor = new THREE.Mesh(
+          getGeo('dhaba_tandoor', () => new THREE.CylinderGeometry(0.45, 0.52, 0.9, 12)),
+          terracottaPotMat,
+        );
+        tandoor.position.set(-b.width * 0.34, 0.45, b.depth * 0.32);
+        group.add(tandoor);
       }
 
       if (b.signText) {
@@ -801,7 +911,7 @@ export function buildIndianTownWorld(
       body.castShadow = true;
       body.receiveShadow = true;
 
-      // Plinth base & Rooftop Parapet with cornice molding
+      // Plinth base, Painted Waist Trim & Rooftop Parapet with cornice molding
       const basePlinth = new THREE.Mesh(
         getGeo(`plinth_${b.width}_${b.depth}`, () => new THREE.BoxGeometry(b.width + 0.36, 0.46, b.depth + 0.36)),
         roofParapetMat,
@@ -815,7 +925,7 @@ export function buildIndianTownWorld(
       parapet.position.y = b.height + 0.29;
 
       const corniceBand = new THREE.Mesh(
-        getGeo(`cornice_${b.width}_${b.depth}`, () => new THREE.BoxGeometry(b.width + 0.42, 0.16, b.depth + 0.42)),
+        getGeo(`cornice_${b.width}_${b.depth}`, () => new THREE.BoxGeometry(b.width + 0.42, 0.18, b.depth + 0.42)),
         accentMat,
       );
       corniceBand.position.y = b.height - 0.12;
@@ -836,18 +946,53 @@ export function buildIndianTownWorld(
         );
         hood.position.set(0, 2.9, b.depth * 0.5 + 0.12);
 
-        // Sloped Striped Shop Awning + Iron Support Brackets
+        // Sloped Terracotta-Tiled / Painted Shop Awning
         const awning = new THREE.Mesh(
-          getGeo(`awning_${b.width}`, () => new THREE.BoxGeometry(b.width * 0.88, 0.14, 2.2)),
-          accentMat,
+          getGeo(`awning_${b.width}`, () => new THREE.BoxGeometry(b.width * 0.9, 0.15, 2.3)),
+          b.kind === 'repair_shop' ? tinRoofMat : terracottaTileMat,
         );
         awning.position.set(0, 3.35, b.depth * 0.5 + 0.95);
         awning.rotation.x = 0.32;
         awning.castShadow = true;
         group.add(shutter, hood, awning);
 
-        // Commercial storefront clutter (grain sacks or spice baskets)
-        if (b.kind === 'kirana' || b.kind === 'market_stall') {
+        if (b.id === 'sweet_shop') {
+          // Sweet display counter with golden Peda & Laddoo trays
+          const sweetCounter = new THREE.Mesh(
+            getGeo('sweet_counter', () => new THREE.BoxGeometry(3.4, 0.95, 0.85)),
+            darkWoodMat,
+          );
+          sweetCounter.position.set(0, 0.48, b.depth * 0.5 + 0.65);
+          const trayGeo = getGeo('sweet_tray', () => new THREE.BoxGeometry(0.85, 0.06, 0.55));
+          const laddooMat = getMat('laddoo_mat', () => new THREE.MeshStandardMaterial({ color: 0xf4b41a, roughness: 0.55 }));
+          const laddooGeo = getGeo('laddoo_ball', () => new THREE.SphereGeometry(0.08, 6, 6));
+          for (const tx of [-0.9, 0, 0.9]) {
+            const tray = new THREE.Mesh(trayGeo, brassMat);
+            tray.position.set(tx, 0.98, b.depth * 0.5 + 0.65);
+            group.add(tray);
+            for (const lx of [-0.18, 0, 0.18]) {
+              const sweet = new THREE.Mesh(laddooGeo, tx === 0 ? marigoldMat : laddooMat);
+              sweet.position.set(tx + lx, 1.07, b.depth * 0.5 + 0.65);
+              group.add(sweet);
+            }
+          }
+          group.add(sweetCounter);
+        } else if (b.id === 'sabzi_mandi') {
+          // Fresh vegetable baskets (tomatoes, greens, squash)
+          const basketGeo = getGeo('veg_basket', () => new THREE.CylinderGeometry(0.42, 0.32, 0.42, 10));
+          const vegColors = [0xd93829, 0x4f913c, 0xf28d22];
+          for (let v = 0; v < 3; v++) {
+            const bsk = new THREE.Mesh(basketGeo, terracottaPotMat);
+            bsk.position.set(-1.3 + v * 1.3, 0.21, b.depth * 0.5 + 0.72);
+            const produce = new THREE.Mesh(
+              getGeo('veg_mound', () => new THREE.SphereGeometry(0.32, 8, 6)),
+              getMat(`veg_${v}`, () => new THREE.MeshStandardMaterial({ color: vegColors[v], roughness: 0.78 })),
+            );
+            produce.scale.set(1, 0.65, 1);
+            produce.position.set(-1.3 + v * 1.3, 0.42, b.depth * 0.5 + 0.72);
+            group.add(bsk, produce);
+          }
+        } else if (b.kind === 'kirana' || b.kind === 'market_stall') {
           const sackMat = getMat(
             'burlap_sack',
             () => new THREE.MeshStandardMaterial({ color: 0xcab082, roughness: 0.92 }),
@@ -860,7 +1005,7 @@ export function buildIndianTownWorld(
           }
         }
       } else {
-        // Carved Teak Wood Residential/Haveli Entrance Door + Step
+        // Carved Teak Wood Residential/Haveli Entrance Door, Brass Knockers & Marigold Planters
         const doorFrame = new THREE.Mesh(
           getGeo('res_door', () => new THREE.BoxGeometry(2.1, 2.75, 0.22)),
           darkWoodMat,
@@ -872,39 +1017,56 @@ export function buildIndianTownWorld(
         );
         doorstep.position.set(0, 0.16, b.depth * 0.5 + 0.45);
         group.add(doorFrame, doorstep);
+
+        // Potted terracotta planters flanking front doorway
+        const potGeo = getGeo('door_pot', () => new THREE.CylinderGeometry(0.24, 0.16, 0.38, 8));
+        const bushGeo = getGeo('door_bush', () => new THREE.DodecahedronGeometry(0.28, 0));
+        const bushMat = getMat('door_bush_mat', () => new THREE.MeshStandardMaterial({ color: 0x457d36, roughness: 0.82 }));
+        for (const px of [-1.75, 1.75]) {
+          const pot = new THREE.Mesh(potGeo, terracottaPotMat);
+          pot.position.set(px, 0.19, b.depth * 0.5 + 0.55);
+          const bush = new THREE.Mesh(bushGeo, bushMat);
+          bush.position.set(px, 0.52, b.depth * 0.5 + 0.55);
+          group.add(pot, bush);
+        }
       }
 
-      // Windows with Glass Panes, Iron Security Grilles, and Sandstone Chhajja Overhangs
+      // Windows with Glass Panes, Teal Painted Shutters, Iron Grilles, and Terracotta/Sandstone Chhajja Overhangs
       const winGeo = getGeo('win_pane', () => new THREE.BoxGeometry(1.18, 1.28, 0.16));
-      const chhajjaGeo = getGeo('win_chhajja', () => new THREE.BoxGeometry(1.55, 0.12, 0.62));
+      const shutterPanelGeo = getGeo('win_shutter_panel', () => new THREE.BoxGeometry(0.28, 1.26, 0.14));
+      const chhajjaGeo = getGeo('win_chhajja', () => new THREE.BoxGeometry(1.65, 0.14, 0.68));
       const grilleGeo = getGeo('win_grille', () => new THREE.BoxGeometry(1.14, 0.06, 0.18));
       const winY = Math.min(b.height * 0.66, 4.4);
       for (const wx of [-b.width * 0.31, b.width * 0.31]) {
         const w = new THREE.Mesh(winGeo, winGlassMat);
         w.position.set(wx, winY, b.depth * 0.5 + 0.04);
-        const ch = new THREE.Mesh(chhajjaGeo, roofParapetMat);
-        ch.position.set(wx, winY + 0.72, b.depth * 0.5 + 0.26);
-        ch.rotation.x = 0.18;
+        const sL = new THREE.Mesh(shutterPanelGeo, tealWoodMat);
+        sL.position.set(wx - 0.72, winY, b.depth * 0.5 + 0.07);
+        const sR = new THREE.Mesh(shutterPanelGeo, tealWoodMat);
+        sR.position.set(wx + 0.72, winY, b.depth * 0.5 + 0.07);
+        const ch = new THREE.Mesh(chhajjaGeo, terracottaTileMat);
+        ch.position.set(wx, winY + 0.72, b.depth * 0.5 + 0.28);
+        ch.rotation.x = 0.22;
         const bar1 = new THREE.Mesh(grilleGeo, ironGrilleMat);
         bar1.position.set(wx, winY - 0.18, b.depth * 0.5 + 0.08);
         const bar2 = new THREE.Mesh(grilleGeo, ironGrilleMat);
         bar2.position.set(wx, winY + 0.18, b.depth * 0.5 + 0.08);
-        group.add(w, ch, bar1, bar2);
+        group.add(w, sL, sR, ch, bar1, bar2);
       }
-      // Side facade windows & chhajjas so street corners look architectural from all angles
+      // Side facade windows & chhajjas
       for (const sideSign of [-1, 1]) {
         for (const sz of [-b.depth * 0.24, b.depth * 0.24]) {
           const sw = new THREE.Mesh(winGeo, winGlassMat);
           sw.rotation.y = sideSign * (Math.PI / 2);
           sw.position.set(sideSign * (b.width * 0.5 + 0.04), winY, sz);
-          const sch = new THREE.Mesh(chhajjaGeo, roofParapetMat);
+          const sch = new THREE.Mesh(chhajjaGeo, terracottaTileMat);
           sch.rotation.y = sideSign * (Math.PI / 2);
           sch.position.set(sideSign * (b.width * 0.5 + 0.26), winY + 0.72, sz);
           group.add(sw, sch);
         }
       }
 
-      // Jharokha Balcony, AC Unit, & Ribbed Rooftop Water Tank for Houses & Havelis
+      // Carved Jharokha Balcony with Pillars & Ribbed Rooftop Water Tank for Houses & Havelis
       if (b.kind === 'haveli' || b.kind === 'house') {
         const balcony = new THREE.Mesh(
           getGeo(`balcony_${b.width}`, () => new THREE.BoxGeometry(b.width * 0.48, 0.92, 1.35)),
@@ -913,11 +1075,19 @@ export function buildIndianTownWorld(
         balcony.position.set(0, b.height * 0.58, b.depth * 0.5 + 0.58);
         balcony.castShadow = true;
 
+        const jharokhaColGeo = getGeo('jharokha_col', () => new THREE.CylinderGeometry(0.08, 0.1, 1.45, 8));
+        for (const jx of [-b.width * 0.2, b.width * 0.2]) {
+          const jCol = new THREE.Mesh(jharokhaColGeo, carvedTrimMat);
+          jCol.position.set(jx, b.height * 0.58 + 1.15, b.depth * 0.5 + 1.15);
+          group.add(jCol);
+        }
+
         const balconyRoof = new THREE.Mesh(
-          getGeo(`balcony_roof_${b.width}`, () => new THREE.BoxGeometry(b.width * 0.52, 0.16, 1.5)),
-          roofParapetMat,
+          getGeo(`balcony_roof_${b.width}`, () => new THREE.BoxGeometry(b.width * 0.54, 0.18, 1.55)),
+          terracottaTileMat,
         );
-        balconyRoof.position.set(0, b.height * 0.58 + 1.9, b.depth * 0.5 + 0.6);
+        balconyRoof.position.set(0, b.height * 0.58 + 1.9, b.depth * 0.5 + 0.62);
+        balconyRoof.rotation.x = 0.08;
 
         const tank = new THREE.Mesh(
           getGeo('rooftop_tank', () => new THREE.CylinderGeometry(0.65, 0.65, 1.25, 14)),
@@ -964,7 +1134,7 @@ export function buildIndianTownWorld(
   parkGroup.position.set(-14, 0, 50);
   const parkLawn = new THREE.Mesh(
     getGeo('park_lawn', () => new THREE.BoxGeometry(18, 0.16, 16)),
-    getMat('lawn_mat', () => new THREE.MeshStandardMaterial({ color: 0x4b7d3b, roughness: 0.92 })),
+    getMat('lawn_mat', () => new THREE.MeshStandardMaterial({ color: 0x4e823d, roughness: 0.92 })),
   );
   parkLawn.position.y = 0.08;
   parkLawn.receiveShadow = true;
@@ -1017,10 +1187,10 @@ export function buildIndianTownWorld(
   });
   const trunkMat = getMat(
     'tree_trunk_mat',
-    () => new THREE.MeshStandardMaterial({ color: 0x5c4028, roughness: 0.92 }),
+    () => new THREE.MeshStandardMaterial({ color: 0x5c3e26, map: textures.woodMap, roughness: 0.92 }),
   );
-  const leafPalette = [0x3d7232, 0x4b8038, 0x35642d, 0x588a41].map((hex, idx) =>
-    getMat(`leaf_mat_${idx}`, () => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.82 })),
+  const leafPalette = [0x437c34, 0x538b3c, 0x3b6d2e, 0x619645].map((hex, idx) =>
+    getMat(`leaf_mat_${idx}`, () => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.8 })),
   );
   const canopyMainGeo = getGeo('canopy_main', () => {
     const g = new THREE.DodecahedronGeometry(2.35, 1);
@@ -1054,25 +1224,22 @@ export function buildIndianTownWorld(
     const s = 0.85 + (i % 5) * 0.08;
     const leafMat = leafPalette[i % leafPalette.length];
 
-    // Level 0 (0 - 50m): Detailed 4-part Neem tree + AO shadow
     const hiGroup = new THREE.Group();
     const trunk = new THREE.Mesh(trunkGeoHi, trunkMat);
     trunk.castShadow = true;
     const c1 = new THREE.Mesh(canopyMainGeo, leafMat);
     c1.castShadow = true;
-    const c2 = new THREE.Mesh(canopyCrownGeo, leafMat);
+    const c2 = new THREE.Mesh(canopyCrownGeo, leafPalette[(i + 1) % leafPalette.length]);
     const c3 = new THREE.Mesh(canopySideGeo, leafMat);
     const treeAo = new THREE.Mesh(treeAoGeo, aoSkirtMat);
     treeAo.position.y = 0.02;
     hiGroup.add(trunk, c1, c2, c3, treeAo);
     lod.addLevel(hiGroup, 0);
 
-    // Level 1 (50 - 115m): Medium 2-part tree
     const medGroup = new THREE.Group();
     medGroup.add(new THREE.Mesh(trunkGeoLo, trunkMat), new THREE.Mesh(canopyMainGeo, leafMat));
     lod.addLevel(medGroup, 50);
 
-    // Level 2 (115m+): Low-cost distant silhouette
     const farGroup = new THREE.Group();
     farGroup.add(new THREE.Mesh(trunkGeoLo, trunkMat), new THREE.Mesh(canopyFarGeo, leafMat));
     lod.addLevel(farGroup, 115);
@@ -1084,7 +1251,63 @@ export function buildIndianTownWorld(
     root.add(lod);
   });
 
-  // 7. Progressive Environment Loading for Non-Critical Outer Countryside Foliage & Street Details
+  // 7. Overhead Indian Electric Utility Poles & Sagging Catenary Wires (Old Town & Bazaar)
+  const poleCoords: Array<[number, number, number]> = [
+    [-17.8, -36, 0],
+    [-17.8, -18, 0],
+    [-17.8, 10, 0],
+    [-17.8, 28, 0],
+    [41.8, -32, 0],
+    [41.8, -10, 0],
+    [41.8, 8, 0],
+    [41.8, 26, 0],
+  ];
+  const utilPoleGeo = getGeo('util_pole', () => new THREE.CylinderGeometry(0.11, 0.16, 7.6, 8));
+  const crossArmGeo = getGeo('util_arm', () => new THREE.BoxGeometry(1.5, 0.1, 0.12));
+  const insulatorGeo = getGeo('util_insulator', () => new THREE.CylinderGeometry(0.045, 0.055, 0.16, 6));
+  const concreteMat = getMat('concrete_pole_mat', () => new THREE.MeshStandardMaterial({ color: 0x8e8c84, roughness: 0.88 }));
+  const wireMat = getMat('power_wire_mat', () => new THREE.MeshBasicMaterial({ color: 0x1d1e22 }));
+
+  for (const [px, pz, ry] of poleCoords) {
+    const pGroup = new THREE.Group();
+    const pole = new THREE.Mesh(utilPoleGeo, concreteMat);
+    pole.position.y = 3.8;
+    pole.castShadow = true;
+    const arm = new THREE.Mesh(crossArmGeo, ironGrilleMat);
+    arm.position.y = 7.15;
+    for (const ix of [-0.58, 0, 0.58]) {
+      const ins = new THREE.Mesh(insulatorGeo, tealWoodMat);
+      ins.position.set(ix, 7.28, 0);
+      pGroup.add(ins);
+    }
+    pGroup.add(pole, arm);
+    pGroup.position.set(px, 0, pz);
+    pGroup.rotation.y = ry;
+    root.add(pGroup);
+  }
+
+  // Catenary overhead cables between sequential poles
+  const wirePairs: Array<[number, number]> = [
+    [0, 1], [1, 2], [2, 3],
+    [4, 5], [5, 6], [6, 7],
+  ];
+  for (const [aIdx, bIdx] of wirePairs) {
+    const [ax, az] = poleCoords[aIdx];
+    const [bx, bz] = poleCoords[bIdx];
+    for (const offset of [-0.58, 0.58]) {
+      const midX = (ax + bx) * 0.5 + offset;
+      const midZ = (az + bz) * 0.5;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(ax + offset, 7.28, az),
+        new THREE.Vector3(midX, 6.45, midZ),
+        new THREE.Vector3(bx + offset, 7.28, bz),
+      ]);
+      const cableGeo = trackLocal(new THREE.TubeGeometry(curve, 12, 0.022, 4, false));
+      root.add(new THREE.Mesh(cableGeo, wireMat));
+    }
+  }
+
+  // 8. Progressive Environment Loading for Countryside Crops, NH-19 Bollards, Street Handcart, Benches & Bicycles
   assetManager.enqueueProgressiveTask(() => {
     const cropCount = 96;
     const cropGeo = getGeo('crop_geo', () => {
@@ -1146,9 +1369,103 @@ export function buildIndianTownWorld(
     bollardInst.computeBoundingSphere();
     bollardInst.frustumCulled = true;
     root.add(bollardInst);
+
+    // Street wooden handcart (Thela) near Bada Bazaar edge + parked desi bicycles + sidewalk benches
+    const thela = new THREE.Group();
+    const cartBed = new THREE.Mesh(
+      getGeo('thela_bed', () => new THREE.BoxGeometry(2.1, 0.2, 1.25)),
+      darkWoodMat,
+    );
+    cartBed.position.y = 0.85;
+    const cartWheelGeo = getGeo('thela_wheel', () => new THREE.TorusGeometry(0.35, 0.05, 8, 16));
+    for (const [wx, wz] of [
+      [-0.7, -0.65],
+      [0.7, -0.65],
+      [-0.7, 0.65],
+      [0.7, 0.65],
+    ]) {
+      const w = new THREE.Mesh(cartWheelGeo, ironGrilleMat);
+      w.position.set(wx, 0.38, wz);
+      thela.add(w);
+    }
+    const thelaCanopy = new THREE.Mesh(
+      getGeo('thela_canopy', () => new THREE.BoxGeometry(2.2, 0.1, 1.4)),
+      marigoldMat,
+    );
+    thelaCanopy.position.y = 2.05;
+    thela.add(cartBed, thelaCanopy);
+    thela.position.set(16, 0, 5.2);
+    root.add(thela);
+
+    // Parked desi bicycles near Gupta Kirana & Bada Bazaar (placed cleanly on top of sidewalk y=0.16)
+    const bikeWheelGeo = getGeo('desi_cycle_wheel', () => new THREE.TorusGeometry(0.32, 0.036, 8, 22));
+    const bikeTubeGeo = getGeo('desi_cycle_tube', () => new THREE.CylinderGeometry(0.022, 0.022, 0.62, 6));
+    const bikeSeatGeo = getGeo('desi_cycle_seat', () => new THREE.BoxGeometry(0.18, 0.06, 0.14));
+    const bikeHandleGeo = getGeo('desi_cycle_handle', () => new THREE.CylinderGeometry(0.016, 0.016, 0.44, 6));
+    for (const [cx, cz, ry] of [
+      [-17.45, -6.5, 0.18],
+      [30.8, -10.5, -0.35],
+    ]) {
+      const cycle = new THREE.Group();
+      const fw = new THREE.Mesh(bikeWheelGeo, ironGrilleMat);
+      fw.position.set(-0.48, 0.34, 0);
+      const rw = new THREE.Mesh(bikeWheelGeo, ironGrilleMat);
+      rw.position.set(0.48, 0.34, 0);
+      const topTube = new THREE.Mesh(bikeTubeGeo, tealWoodMat);
+      topTube.rotation.z = Math.PI / 2;
+      topTube.position.set(0.02, 0.68, 0);
+      const downTube = new THREE.Mesh(bikeTubeGeo, tealWoodMat);
+      downTube.rotation.z = -0.82;
+      downTube.position.set(-0.18, 0.52, 0);
+      const seatTube = new THREE.Mesh(bikeTubeGeo, tealWoodMat);
+      seatTube.rotation.z = 0.24;
+      seatTube.position.set(0.18, 0.58, 0);
+      const fork = new THREE.Mesh(bikeTubeGeo, tealWoodMat);
+      fork.rotation.z = -0.22;
+      fork.position.set(-0.4, 0.54, 0);
+      const saddle = new THREE.Mesh(bikeSeatGeo, darkWoodMat);
+      saddle.position.set(0.24, 0.88, 0);
+      const handle = new THREE.Mesh(bikeHandleGeo, ironGrilleMat);
+      handle.rotation.x = Math.PI / 2;
+      handle.position.set(-0.34, 0.86, 0);
+      cycle.add(fw, rw, topTube, downTube, seatTube, fork, saddle, handle);
+      cycle.position.set(cx, 0.16, cz);
+      cycle.rotation.y = ry;
+      root.add(cycle);
+    }
+
+    // Slatted teak & wrought-iron sidewalk benches in Old Town & Market
+    const seatPlankGeo = getGeo('sw_bench_plank', () => new THREE.BoxGeometry(1.85, 0.06, 0.14));
+    const backPlankGeo = getGeo('sw_bench_back', () => new THREE.BoxGeometry(1.85, 0.14, 0.05));
+    const legFrameGeo = getGeo('sw_bench_leg', () => new THREE.BoxGeometry(0.08, 0.42, 0.48));
+    for (const [bx, bz, ry] of [
+      [-6.8, -5.0, Math.PI / 2],
+      [18, -5.0, 0],
+    ]) {
+      const bench = new THREE.Group();
+      for (const lx of [-0.75, 0.75]) {
+        const leg = new THREE.Mesh(legFrameGeo, ironGrilleMat);
+        leg.position.set(lx, 0.21, 0);
+        bench.add(leg);
+      }
+      for (const sz of [-0.14, 0, 0.14]) {
+        const slat = new THREE.Mesh(seatPlankGeo, darkWoodMat);
+        slat.position.set(0, 0.44, sz);
+        bench.add(slat);
+      }
+      for (const by of [0.64, 0.82]) {
+        const back = new THREE.Mesh(backPlankGeo, darkWoodMat);
+        back.position.set(0, by, -0.22);
+        back.rotation.x = -0.14;
+        bench.add(back);
+      }
+      bench.position.set(bx, 0.16, bz);
+      bench.rotation.y = ry;
+      root.add(bench);
+    }
   });
 
-  // 8. Detailed Heritage Streetlamps along roads (registered with DayNightSystem)
+  // 9. Detailed Heritage Streetlamps along roads (registered with DayNightSystem)
   const lampCoords: Array<[number, number]> = [
     [-16.5, -20], [-7.5, 12], [-16.5, 32], [10, -4.5], [28, -4.5],
     [40.5, -26], [40.5, 4], [-32, -51.5], [36, -51.5], [-20, 46.5],
@@ -1189,7 +1506,7 @@ export function buildIndianTownWorld(
     dayNight.registerLamp({ bulbMat, x: lx, z: lz });
   }
 
-  // 9. Mission Props: Crate pickup at Kisan Farm & Clue marker near Petrol Station & Active Quest Beacon
+  // 10. Mission Props: Crate pickup at Kisan Farm & Clue marker near Petrol Station & Active Quest Beacon
   const crateProp = new THREE.Group();
   const crateMat = getMat(
     'crate_mat',
@@ -1263,13 +1580,24 @@ export function buildIndianTownWorld(
   questBeacon.visible = false;
   root.add(questBeacon);
 
+  // 11. Four-Region Braj World Chunks (Mathura New Town, Vrindavan, Gokul, Govardhan)
+  const brajRegions = buildBrajRegionsWorld(assetManager, dayNight);
+  root.add(brajRegions.root);
+
   return {
     root,
     cameraOccluders,
     templeFlag,
     questBeacon,
     crateProp,
+    updateWorldSystems: (elapsedSec, playerX, playerZ, isNight, season, quality) => {
+      yamunaSystem.update(elapsedSec, isNight, season);
+      brajRegions.updateStreaming(playerX, playerZ, quality);
+      brajRegions.updateWindsock(elapsedSec);
+    },
     dispose: () => {
+      yamunaSystem.dispose();
+      brajRegions.dispose();
       localDisposables.forEach((d) => d.dispose());
     },
   };

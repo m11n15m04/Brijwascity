@@ -16,7 +16,7 @@ export class ThirdPersonCamera {
   private titleTime = 0;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.2, 420);
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.2, 960);
     this.camera.position.copy(this.currentPos);
   }
 
@@ -69,17 +69,23 @@ export class ThirdPersonCamera {
     speedKmh: number,
     isRiding: boolean,
     occluders: THREE.Object3D[],
+    extraDistance = 0,
+    anchorHeightOffset = 0,
   ): void {
     // Dynamic speed FOV kick
-    const targetFov = isRiding ? 58 + Math.min(12, speedKmh * 0.14) : 58;
+    const targetFov = isRiding ? 58 + Math.min(14, speedKmh * 0.14) : 58;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    _anchor.set(targetPos.x, targetPos.y + (isRiding ? 1.65 : 1.5), targetPos.z);
+    _anchor.set(
+      targetPos.x,
+      targetPos.y + (isRiding ? 1.65 : 1.5) + anchorHeightOffset,
+      targetPos.z,
+    );
 
-    const dist = isRiding ? desiredDistance + 1.2 : desiredDistance;
+    const dist = (isRiding ? desiredDistance + 1.2 : desiredDistance) + extraDistance;
     const horizDist = Math.cos(this.pitch) * dist;
     const vertDist = Math.sin(this.pitch) * dist;
 
@@ -89,8 +95,8 @@ export class ThirdPersonCamera {
       _anchor.z + Math.cos(this.yaw) * horizDist,
     );
 
-    // Prevent camera from going below terrain
-    if (_desiredPos.y < targetPos.y + 0.65) {
+    // Prevent camera from going below terrain when near ground
+    if (anchorHeightOffset < 0.5 && _desiredPos.y < targetPos.y + 0.65) {
       _desiredPos.y = targetPos.y + 0.65;
     }
 

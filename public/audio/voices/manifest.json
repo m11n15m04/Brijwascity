@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "Optional pre-recorded NPC dialogue voice asset manifest. Entries mapped here load progressively via Audio elements and fall back to Browser Web Speech API when omitted.",
+  "clips": {}
+}

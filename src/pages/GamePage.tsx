@@ -10,6 +10,9 @@ import { MainMenu } from '../ui/menus/MainMenu';
 import { PauseMenu } from '../ui/menus/PauseMenu';
 import { SettingsModal } from '../ui/menus/SettingsModal';
 import { FullMapModal } from '../ui/minimap/FullMapModal';
+import { MissionJournal } from '../ui/missions/MissionJournal';
+import { ActivityOverlay } from '../ui/activities/ActivityOverlay';
+import { VehicleShowroomModal } from '../ui/inventory/VehicleShowroomModal';
 
 export const GamePage: React.FC = () => {
   const { mountRef, engineRef } = useGameEngine();
@@ -24,7 +27,14 @@ export const GamePage: React.FC = () => {
     } else {
       document.body.dataset.state = 'title';
     }
-  }, [checkSavedGame, startNewGame]);
+    (window as unknown as Record<string, unknown>).__DESI_GAME__ = {
+      getEngine: () => engineRef.current,
+      getStore: () => useGameStore.getState(),
+    };
+    return () => {
+      delete (window as unknown as Record<string, unknown>).__DESI_GAME__;
+    };
+  }, [checkSavedGame, startNewGame, engineRef]);
 
   return (
     <main className="relative h-full w-full overflow-hidden">
@@ -33,7 +43,10 @@ export const GamePage: React.FC = () => {
       <GameplayHud engineRef={engineRef} />
       <DialogueOverlay />
       <ShopModal />
+      <VehicleShowroomModal />
       <FullMapModal />
+      <MissionJournal />
+      <ActivityOverlay />
       <PauseMenu />
       <SettingsModal />
       <CreditsModal />

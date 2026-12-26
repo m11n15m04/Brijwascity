@@ -25,17 +25,19 @@ export const CreditsModal: React.FC = () => {
 
         <div className="mt-4 space-y-3 text-sm text-[#e6d5bc]">
           <p className="font-semibold text-[#ffdf9e]">
-            DESI FRONTIER — Brajpur, Mathura Edition
+            Brijwascity — Brajpur, Mathura Edition
           </p>
           <p className="text-xs leading-relaxed text-[#cbb89d]">
             An open-world Indian life-simulation &amp; adventure crafted with procedural 3D
             architecture, dynamic Braj day-night skies, physics-driven motorcycle riding,
-            Hinglish storytelling, and offline IndexedDB persistence.
+            Hindi &amp; Hinglish voice storytelling, and offline IndexedDB persistence.
           </p>
           <div className="rounded-lg border border-[#e3a849]/25 bg-[#221911] p-3 text-xs space-y-1">
+            <div><span className="text-[#e3a849] font-bold">Created By:</span> Manav Chaturvedi</div>
+            <div><span className="text-[#e3a849] font-bold">TM:</span> M11N15M04@CODE</div>
             <div><span className="text-[#e3a849] font-bold">3D Engine:</span> Three.js PBR + Procedural Geometry</div>
             <div><span className="text-[#e3a849] font-bold">State &amp; Save:</span> Zustand + IndexedDB</div>
-            <div><span className="text-[#e3a849] font-bold">Audio:</span> Procedural Web Audio &amp; Howler.js</div>
+            <div><span className="text-[#e3a849] font-bold">Audio:</span> Procedural Web Audio, Voice &amp; Howler.js</div>
           </div>
         </div>
 

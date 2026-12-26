@@ -16,7 +16,7 @@ export const ShopModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 pointer-events-auto">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-[#e3a849]/50 bg-[#18120c] shadow-2xl overflow-hidden">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-[#e3a849]/55 ring-1 ring-inset ring-[#e3a849]/15 bg-[#18120c] shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-[#e3a849]/25 bg-[#221910] px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#e3a849]/40 bg-[#362515] text-[#f5ca7b]">

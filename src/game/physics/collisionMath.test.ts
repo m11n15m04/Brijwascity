@@ -29,7 +29,13 @@ test('player circle collision pushes out of Shri Krishna Mandir and respects bou
   assert.equal(res.collided, true);
   assert.ok(res.z >= -21 + 0.59, `Expected z >= -20.41, got ${res.z}`);
 
-  const boundRes = resolveCircleObstacles(200, 0, 0.6, obstacles, WORLD_BOUNDS.playableHalfSize);
+  const boundRes = resolveCircleObstacles(
+    WORLD_BOUNDS.playableHalfSize + 80,
+    0,
+    0.6,
+    obstacles,
+    WORLD_BOUNDS.playableHalfSize,
+  );
   assert.equal(boundRes.collided, true);
   assert.ok(boundRes.x <= WORLD_BOUNDS.playableHalfSize - 0.6 + 1e-6);
 });

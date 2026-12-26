@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import type { WeatherType } from '../../config/gameConfig';
+import type { GraphicsQuality, WeatherType } from '../../config/gameConfig';
 
 export interface StreetLampRef {
   bulbMat: THREE.MeshStandardMaterial;
   x: number;
   z: number;
+  maxEmissive?: number;
 }
 
 const _fogColor = new THREE.Color();
@@ -33,7 +34,7 @@ export class DayNightSystem {
 
     // Physical Atmospheric Sky Dome (Rayleigh / Mie scattering)
     this.sky = new Sky();
-    this.sky.scale.setScalar(1200);
+    this.sky.scale.setScalar(2200);
     const skyUniforms = this.sky.material.uniforms;
     skyUniforms.rayleigh.value = 2.4;
     skyUniforms.mieCoefficient.value = 0.006;
@@ -46,7 +47,7 @@ export class DayNightSystem {
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.15 + Math.random() * 0.85);
-      const r = 340;
+      const r = 740;
       starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPos[i * 3 + 1] = r * Math.cos(phi);
       starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -138,6 +139,7 @@ export class DayNightSystem {
     focusX: number,
     focusZ: number,
     dt: number,
+    quality: GraphicsQuality = 'high',
   ): void {
     const h = ((worldTimeHours % 24) + 24) % 24;
     const sunAngle = ((h - 6) / 24) * Math.PI * 2;
@@ -161,6 +163,7 @@ export class DayNightSystem {
     const starMat = this.stars.material as THREE.PointsMaterial;
     starMat.opacity = Math.max(0, (1 - dayFactor * 2.5) * 0.85);
     this.stars.visible = starMat.opacity > 0.02;
+    this.stars.position.set(focusX * 0.4, 0, focusZ * 0.4);
 
     // Directional Sun Shadow Frustum centered on player
     this.sunLight.target.position.set(focusX, 0, focusZ);
@@ -175,43 +178,46 @@ export class DayNightSystem {
     const goldenFactor =
       Math.max(0, 1 - Math.abs(sunElevation - 0.14) * 3.4) * (sunElevation > -0.2 ? 1 : 0);
 
-    const nightSky = 0x0d1526;
-    const dawnSky = 0xe8986b;
-    const daySky = weather === 'rain' ? 0x6f8496 : weather === 'haze' ? 0xd9c29c : 0x9bc7e8;
+    const nightSky = 0x0b1326;
+    const dawnSky = 0xf0935b;
+    const daySky = weather === 'rain' ? 0x6b8296 : weather === 'haze' ? 0xe0c597 : 0x8ec3e8;
 
     _fogColor.setHex(nightSky).lerp(_sunColor.setHex(daySky), dayFactor);
     if (goldenFactor > 0.01 && weather !== 'rain') {
-      _fogColor.lerp(_sunColor.setHex(dawnSky), goldenFactor * 0.55);
+      _fogColor.lerp(_sunColor.setHex(dawnSky), goldenFactor * 0.62);
     }
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.copy(_fogColor);
     }
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(_fogColor);
-      const baseDensity = weather === 'haze' ? 0.0088 : weather === 'rain' ? 0.0105 : 0.0042;
-      this.scene.fog.density = baseDensity + (1 - dayFactor) * 0.0022;
+      const qBoost = quality === 'low' ? 0.0014 : quality === 'medium' ? 0.0005 : 0;
+      const baseDensity = weather === 'haze' ? 0.0058 : weather === 'rain' ? 0.0074 : 0.0021;
+      this.scene.fog.density = baseDensity + qBoost + (1 - dayFactor) * 0.0014;
     }
 
-    const weatherDim = weather === 'rain' ? 0.55 : weather === 'haze' ? 0.82 : 1.0;
-    this.sunLight.intensity = (0.45 + dayFactor * 3.1) * weatherDim;
-    _sunColor.setHex(0x88a8e6).lerp(_hemiSky.setHex(0xfff1d6), dayFactor);
+    const weatherDim = weather === 'rain' ? 0.56 : weather === 'haze' ? 0.84 : 1.0;
+    this.sunLight.intensity = (0.48 + dayFactor * 3.15) * weatherDim;
+    _sunColor.setHex(0x88a8e6).lerp(_hemiSky.setHex(0xfff0d1), dayFactor);
     if (goldenFactor > 0.05) {
-      _sunColor.lerp(_hemiSky.setHex(0xffae5c), goldenFactor * 0.65);
+      _sunColor.lerp(_hemiSky.setHex(0xffa44d), goldenFactor * 0.7);
     }
     this.sunLight.color.copy(_sunColor);
 
-    this.hemiLight.intensity = (0.42 + dayFactor * 0.78) * weatherDim;
+    this.hemiLight.intensity = (0.44 + dayFactor * 0.82) * weatherDim;
     _hemiSky.setHex(0x28385e).lerp(_sunColor.setHex(0xa3d4ff), dayFactor);
-    _hemiGround.setHex(0x241a12).lerp(_sunColor.setHex(0x9e7d52), dayFactor);
+    _hemiGround.setHex(0x221810).lerp(_sunColor.setHex(0x9e7448), dayFactor);
     this.hemiLight.color.copy(_hemiSky);
     this.hemiLight.groundColor.copy(_hemiGround);
 
     const nightWeight = 1 - THREE.MathUtils.smoothstep(sunElevation, -0.1, 0.22);
     for (let i = 0; i < this.nightPoolLights.length; i++) {
-      this.nightPoolLights[i].intensity = nightWeight * 16;
+      this.nightPoolLights[i].intensity = nightWeight * 17;
     }
     for (let i = 0; i < this.lamps.length; i++) {
-      this.lamps[i].bulbMat.emissiveIntensity = 0.2 + nightWeight * 2.4;
+      const maxE = this.lamps[i].maxEmissive ?? 2.4;
+      const minE = maxE * 0.08;
+      this.lamps[i].bulbMat.emissiveIntensity = minE + nightWeight * (maxE - minE);
     }
 
     if (weather === 'rain') {

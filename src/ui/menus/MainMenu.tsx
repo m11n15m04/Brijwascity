@@ -15,7 +15,7 @@ export const MainMenu: React.FC = () => {
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 sm:p-12 pointer-events-none safe-top safe-bottom">
       {/* Left-third negative-space editorial composition over live 3D Mathura town */}
-      <div className="pointer-events-auto mt-4 max-w-md rounded-xl border border-[#e3a849]/35 bg-[#150f0a]/84 p-6 sm:p-8 shadow-[0_18px_48px_rgba(0,0,0,0.65)]">
+      <div className="pointer-events-auto mt-4 max-w-md rounded-xl border border-[#e3a849]/45 ring-1 ring-inset ring-[#e3a849]/15 bg-[#150f0a]/88 p-6 sm:p-8 shadow-[0_18px_48px_rgba(0,0,0,0.65)]">
         {/* Custom Inline SVG Title Lockup */}
         <div className="flex items-center gap-3">
           <svg
@@ -35,7 +35,7 @@ export const MainMenu: React.FC = () => {
           </svg>
           <div>
             <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-wider text-[#ffdf9e] hud-text-shadow">
-              DESI FRONTIER
+              Brijwascity
             </h1>
             <p className="mt-0.5 text-xs font-semibold uppercase tracking-[0.2em] text-[#e3a849]">
               Brajpur · Mathura

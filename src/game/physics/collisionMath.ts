@@ -1,5 +1,11 @@
-import type { DistrictId } from '../../config/gameConfig';
+import type { DistrictId, SeasonalWaterLevel } from '../../config/gameConfig';
 import type { BuildingCollider } from '../../config/worldData';
+import {
+  getDistrictAt as getBrajDistrictAt,
+  getRegionAt,
+  groundHeightAt as brajGroundHeightAt,
+  isInDeepWater,
+} from '../world/brajTerrain';
 
 export interface Vec2 {
   x: number;
@@ -20,29 +26,18 @@ export interface BoxObstacle {
 }
 
 /**
- * Deterministic terrain elevation at any (x, z) world coordinate.
- * Town basin (-85..85) is flat & paved; outer countryside rolls gently.
+ * Deterministic terrain elevation at any (x, z) world coordinate across all 4 Braj regions.
+ * Town basin (-85..85) remains flat & paved; bridges span the Yamuna; Govardhan Hill rises organically.
  */
 export function groundHeightAt(x: number, z: number): number {
-  const distFromTown = Math.max(Math.abs(x) - 82, Math.abs(z) - 82, 0);
-  if (distFromTown <= 0) return 0;
-  const blend = Math.min(distFromTown / 40, 1);
-  const hills =
-    Math.sin(x * 0.045) * Math.cos(z * 0.04) * 1.6 +
-    Math.sin((x + z) * 0.025) * 1.1 +
-    0.55;
-  // Keep eastern river channel depressed
-  const riverDip = x > 105 && x < 145 ? -Math.sin(((x - 105) / 40) * Math.PI) * 2.2 : 0;
-  return blend * Math.max(-1.8, hills) + riverDip;
+  return brajGroundHeightAt(x, z);
 }
 
 export function getDistrictAt(x: number, z: number): DistrictId {
-  if (z < -48 && z > -86 && x > -90 && x < 90) return 'highway';
-  if (x > 60 || z > 72 || z < -86 || x < -65) return 'countryside';
-  if (z >= 24) return 'residential';
-  if (x >= 18) return 'market';
-  return 'old_town';
+  return getBrajDistrictAt(x, z);
 }
+
+export { getRegionAt };
 
 export function buildingsToBoxObstacles(buildings: BuildingCollider[]): BoxObstacle[] {
   return buildings.map((b) => {
@@ -60,7 +55,7 @@ export function buildingsToBoxObstacles(buildings: BuildingCollider[]): BoxObsta
 
 /**
  * Resolves a moving circle (player or vehicle) against static AABB obstacles and world bounds.
- * Returns corrected (x, z) and whether a collision occurred.
+ * Optionally guards against entering dangerous deep water on foot or in land vehicles.
  */
 export function resolveCircleObstacles(
   x: number,
@@ -68,10 +63,17 @@ export function resolveCircleObstacles(
   radius: number,
   obstacles: BoxObstacle[],
   worldHalfLimit: number,
-): { x: number; z: number; collided: boolean } {
+  waterGuard?: {
+    prevX: number;
+    prevZ: number;
+    season: SeasonalWaterLevel;
+    allowWater?: boolean;
+  },
+): { x: number; z: number; collided: boolean; waterBlocked?: boolean } {
   let rx = x;
   let rz = z;
   let collided = false;
+  let waterBlocked = false;
 
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i];
@@ -95,7 +97,6 @@ export function resolveCircleObstacles(
         rx += (dx / dist) * push;
         rz += (dz / dist) * push;
       } else {
-        // Inside box center fallback: push along shallowest axis
         const penLeft = Math.abs(rx - minX);
         const penRight = Math.abs(maxX - rx);
         const penTop = Math.abs(rz - minZ);
@@ -106,6 +107,21 @@ export function resolveCircleObstacles(
         else if (minPen === penTop) rz = minZ - radius;
         else rz = maxZ + radius;
       }
+    }
+  }
+
+  // Safe boundary check against deep Yamuna water or Kusum Sarovar for pedestrians / land vehicles
+  if (waterGuard && !waterGuard.allowWater && isInDeepWater(rx, rz, waterGuard.season)) {
+    waterBlocked = true;
+    collided = true;
+    // Slide along X or Z if only one axis entered water; otherwise revert cleanly
+    if (!isInDeepWater(waterGuard.prevX, rz, waterGuard.season)) {
+      rx = waterGuard.prevX;
+    } else if (!isInDeepWater(rx, waterGuard.prevZ, waterGuard.season)) {
+      rz = waterGuard.prevZ;
+    } else {
+      rx = waterGuard.prevX;
+      rz = waterGuard.prevZ;
     }
   }
 
@@ -125,7 +141,7 @@ export function resolveCircleObstacles(
     collided = true;
   }
 
-  return { x: rx, z: rz, collided };
+  return { x: rx, z: rz, collided, waterBlocked };
 }
 
 export function distance2D(ax: number, az: number, bx: number, bz: number): number {

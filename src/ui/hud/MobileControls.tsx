@@ -9,8 +9,19 @@ interface MobileControlsProps {
 export const MobileControls: React.FC<MobileControlsProps> = ({ engineRef }) => {
   const mobilePref = useGameStore((s) => s.settings.mobileControls);
   const isRiding = useGameStore((s) => s.isRiding);
+  const isDrivingTractor = useGameStore((s) => s.isDrivingTractor);
+  const activeFleetVehicleId = useGameStore((s) => s.activeFleetVehicleId);
+  const combat = useGameStore((s) => s.combat);
   const interactionTarget = useGameStore((s) => s.interactionTarget);
+  const activeDialogue = useGameStore((s) => s.activeDialogue);
+  const shopOpen = useGameStore((s) => s.shopOpen);
+  const showroomOpen = useGameStore((s) => s.showroomOpen);
+  const fullMapOpen = useGameStore((s) => s.fullMapOpen);
+  const journalOpen = useGameStore((s) => s.journalOpen);
+  const activeActivity = useGameStore((s) => s.activeActivity);
   const setFullMapOpen = useGameStore((s) => s.setFullMapOpen);
+  const setJournalOpen = useGameStore((s) => s.setJournalOpen);
+  const setShowroomOpen = useGameStore((s) => s.setShowroomOpen);
   const setPhase = useGameStore((s) => s.setPhase);
 
   const [isMobileDevice, setIsMobileDevice] = useState(false);
@@ -31,9 +42,22 @@ export const MobileControls: React.FC<MobileControlsProps> = ({ engineRef }) => 
   }, []);
 
   const visible = mobilePref === 'on' || (mobilePref === 'auto' && isMobileDevice);
-  if (!visible) return null;
+  if (
+    !visible ||
+    activeDialogue ||
+    shopOpen ||
+    showroomOpen ||
+    fullMapOpen ||
+    journalOpen ||
+    activeActivity
+  ) {
+    return null;
+  }
 
   const maxRadius = 42;
+  const inVehicle = isRiding || isDrivingTractor || Boolean(activeFleetVehicleId);
+  const isAircraft =
+    activeFleetVehicleId === 'pushpak_airplane' || activeFleetVehicleId === 'braj_helicopter';
 
   const onJoyStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (joyTouchId.current !== null) return;
@@ -131,35 +155,82 @@ export const MobileControls: React.FC<MobileControlsProps> = ({ engineRef }) => 
 
       {/* Right Action Cluster */}
       <div className="pointer-events-auto absolute bottom-7 right-4 flex flex-col items-end gap-2.5">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowroomOpen(true)}
+            className="h-9 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-2.5 text-[11px] font-bold text-[#ffd88a]"
+          >
+            GARAGE
+          </button>
+          <button
+            type="button"
+            onClick={() => setJournalOpen(true)}
+            className="h-9 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-2.5 text-[11px] font-bold text-[#f7dfb6]"
+          >
+            JOURNAL
+          </button>
           <button
             type="button"
             onClick={() => setFullMapOpen(true)}
-            className="h-10 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-3 text-xs font-bold text-[#f7dfb6]"
+            className="h-9 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-2.5 text-[11px] font-bold text-[#f7dfb6]"
           >
             MAP
           </button>
           <button
             type="button"
             onClick={() => setPhase('paused')}
-            className="h-10 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-3 text-xs font-bold text-[#f7dfb6]"
+            className="h-9 rounded-full border border-[#e3a849]/45 bg-[#1b140d]/85 px-2.5 text-[11px] font-bold text-[#f7dfb6]"
           >
             PAUSE
           </button>
         </div>
 
+        {isAircraft && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onTouchStart={() => engineRef.current?.setMobileDescend(true)}
+              onTouchEnd={() => engineRef.current?.setMobileDescend(false)}
+              onTouchCancel={() => engineRef.current?.setMobileDescend(false)}
+              className="h-11 rounded-full border border-[#f5ca7b]/60 bg-[#2b1f15]/90 px-3 text-[11px] font-extrabold text-[#f5ca7b]"
+            >
+              DESCEND
+            </button>
+            <button
+              type="button"
+              onTouchStart={() => engineRef.current?.setMobileAscend(true)}
+              onTouchEnd={() => engineRef.current?.setMobileAscend(false)}
+              onTouchCancel={() => engineRef.current?.setMobileAscend(false)}
+              className="h-11 rounded-full border border-[#6ad1e3]/70 bg-[#143038]/90 px-3 text-[11px] font-extrabold text-[#a7f0fc]"
+            >
+              ASCEND
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center gap-2.5">
-          {interactionTarget && (
+          {(combat.active || interactionTarget?.type === 'combat') && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.triggerMobileStrike()}
+              className="h-14 min-w-[74px] rounded-full border-2 border-[#ffb3a7] bg-[#a82b20] px-3 text-xs font-extrabold uppercase tracking-wide text-white shadow-lg"
+            >
+              STRIKE
+            </button>
+          )}
+
+          {interactionTarget && interactionTarget.type !== 'combat' && (
             <button
               type="button"
               onClick={() => engineRef.current?.triggerMobileInteract()}
               className="h-14 min-w-[74px] rounded-full border-2 border-[#ffe099] bg-[#d97724] px-3 text-xs font-extrabold uppercase tracking-wide text-white shadow-lg"
             >
-              {isRiding ? 'EXIT' : 'INTERACT'}
+              {inVehicle ? 'EXIT' : 'INTERACT'}
             </button>
           )}
 
-          {isRiding ? (
+          {inVehicle ? (
             <>
               <button
                 type="button"

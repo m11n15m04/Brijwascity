@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SeasonalWaterLevel } from '../../config/gameConfig';
 import { MOTORCYCLE_SPAWN, WORLD_BOUNDS } from '../../config/worldData';
 import {
   groundHeightAt,
@@ -17,6 +18,7 @@ export class MotorcycleController {
   public frontWheel: THREE.Group;
   public rearWheel: THREE.Group;
   public handlebarGroup: THREE.Group;
+  private sideStand: THREE.Mesh;
   private headlightMat: THREE.MeshStandardMaterial;
   private headlightBeam: THREE.Mesh;
   private tankMat: THREE.MeshPhysicalMaterial;
@@ -29,7 +31,7 @@ export class MotorcycleController {
   private radius = 0.85;
   private disposables: Array<{ dispose: () => void }> = [];
 
-  constructor(contactShadowMap: THREE.Texture) {
+  constructor(contactShadowMap: THREE.Texture, speedoDialMap?: THREE.Texture) {
     this.group = new THREE.Group();
     this.chassisGroup = new THREE.Group();
     this.group.add(this.chassisGroup);
@@ -49,16 +51,19 @@ export class MotorcycleController {
     const frameMat = track(
       new THREE.MeshStandardMaterial({ color: 0x202429, roughness: 0.48, metalness: 0.65 }),
     );
-    const seatMat = track(new THREE.MeshStandardMaterial({ color: 0x382115, roughness: 0.72 }));
+    const seatMat = track(new THREE.MeshStandardMaterial({ color: 0x3f2416, roughness: 0.7 }));
     const brassBadgeMat = track(
-      new THREE.MeshStandardMaterial({ color: 0xe3b342, roughness: 0.24, metalness: 0.86 }),
+      new THREE.MeshStandardMaterial({ color: 0xe8b948, roughness: 0.24, metalness: 0.86 }),
+    );
+    const stripeMat = track(
+      new THREE.MeshStandardMaterial({ color: 0xf7e6c4, roughness: 0.32, metalness: 0.25 }),
     );
     const caliperMat = track(
       new THREE.MeshStandardMaterial({ color: 0xc92c22, roughness: 0.32, metalness: 0.5 }),
     );
     this.tankMat = track(
       new THREE.MeshPhysicalMaterial({
-        color: 0x9c261f,
+        color: 0xa62a20,
         roughness: 0.22,
         metalness: 0.46,
         clearcoat: 0.9,
@@ -74,7 +79,7 @@ export class MotorcycleController {
       }),
     );
 
-    // Spoked Wheel Builder (with Disc Rotor for front wheel)
+    // Spoked Wheel Builder (with Disc Rotor & Valve Stem / Rim Stripes)
     const spokeGeo = track(new THREE.CylinderGeometry(0.008, 0.008, 0.46, 5));
     const tireGeo = track(new THREE.TorusGeometry(0.32, 0.088, 12, 26));
     const rimGeo = track(new THREE.TorusGeometry(0.245, 0.024, 8, 24));
@@ -125,7 +130,7 @@ export class MotorcycleController {
     this.rearWheel.position.set(0, 0.39, 0.74);
     this.chassisGroup.add(this.frontWheel, this.rearWheel);
 
-    // Tubular Steel Frame & Swingarm
+    // Tubular Steel Frame, Swingarm, & Rear Classic Sari Guard
     const backbone = new THREE.Mesh(track(new THREE.CylinderGeometry(0.036, 0.036, 1.18, 8)), frameMat);
     backbone.rotation.x = Math.PI / 2;
     backbone.position.set(0, 0.74, -0.08);
@@ -137,6 +142,23 @@ export class MotorcycleController {
     swingarmL.position.set(-0.12, 0.41, 0.44);
     const swingarmR = new THREE.Mesh(track(new THREE.BoxGeometry(0.035, 0.045, 0.62)), frameMat);
     swingarmR.position.set(0.12, 0.41, 0.44);
+
+    // Classic Indian chrome Sari Guard over left rear wheel
+    const sariGuardFrame = new THREE.Mesh(track(new THREE.BoxGeometry(0.015, 0.24, 0.44)), chromeMat);
+    sariGuardFrame.position.set(-0.16, 0.55, 0.68);
+    for (let s = -1; s <= 1; s++) {
+      const bar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.008, 0.008, 0.42, 6)), frameMat);
+      bar.rotation.x = Math.PI / 2;
+      bar.position.set(-0.165, 0.55 + s * 0.06, 0.68);
+      this.chassisGroup.add(bar);
+    }
+
+    // Folding Side Stand
+    const standGeo = track(new THREE.CylinderGeometry(0.014, 0.018, 0.34, 6));
+    standGeo.translate(0, -0.17, 0);
+    this.sideStand = new THREE.Mesh(standGeo, frameMat);
+    this.sideStand.position.set(-0.14, 0.34, 0.14);
+    this.sideStand.rotation.z = 0.38;
 
     // Twin Coil-Over Rear Suspension Shocks
     const shockBodyGeo = track(new THREE.CylinderGeometry(0.028, 0.028, 0.38, 8));
@@ -191,7 +213,7 @@ export class MotorcycleController {
     muffler.rotation.x = Math.PI / 2;
     muffler.position.set(0.22, 0.30, 0.72);
 
-    // Sculpted Teardrop Fuel Tank + Monza Cap + Knee Pads + Gold Emblem
+    // Sculpted Teardrop Fuel Tank + Monza Cap + Cream Pinstripes + Knee Pads + Brass Emblem
     const tankPts = [
       new THREE.Vector2(0.001, -0.32),
       new THREE.Vector2(0.14, -0.26),
@@ -216,7 +238,10 @@ export class MotorcycleController {
       pad.position.set(kx, 0.85, -0.15);
       const badge = new THREE.Mesh(track(new THREE.BoxGeometry(0.018, 0.028, 0.16)), brassBadgeMat);
       badge.position.set(kx * 1.05, 0.90, -0.24);
-      this.chassisGroup.add(pad, badge);
+      const pinstripe = new THREE.Mesh(track(new THREE.BoxGeometry(0.01, 0.016, 0.34)), stripeMat);
+      pinstripe.position.set(kx * 0.98, 0.935, -0.22);
+      pinstripe.rotation.x = 0.08;
+      this.chassisGroup.add(pad, badge, pinstripe);
     }
 
     // Ribbed Dual Leather Seat + Rear Grab Rail
@@ -244,7 +269,7 @@ export class MotorcycleController {
     plate.position.set(0, 0.62, 0.98);
     plate.rotation.x = -0.2;
 
-    // Steering Handlebar + Telescopic Fork + Gaiters + Mirrors + Speedo + Headlamp + Beam Cone
+    // Steering Handlebar + Telescopic Fork + Levers + Mirrors + Analog Speedo + Headlamp + Beam
     this.handlebarGroup = new THREE.Group();
     this.handlebarGroup.position.set(0, 0.86, -0.56);
 
@@ -270,24 +295,34 @@ export class MotorcycleController {
     bar.position.set(0, 0.16, 0.04);
 
     const gripGeo = track(new THREE.CylinderGeometry(0.029, 0.029, 0.13, 8));
+    const leverGeo = track(new THREE.BoxGeometry(0.11, 0.014, 0.022));
     const mirrorStemGeo = track(new THREE.CylinderGeometry(0.008, 0.008, 0.18, 6));
     const mirrorHeadGeo = track(new THREE.BoxGeometry(0.09, 0.055, 0.02));
     for (const gx of [-0.34, 0.34]) {
       const grip = new THREE.Mesh(gripGeo, rubberMat);
       grip.rotation.z = Math.PI / 2;
       grip.position.set(gx, 0.16, 0.04);
+      const lever = new THREE.Mesh(leverGeo, chromeMat);
+      lever.position.set(gx * 0.85, 0.155, -0.015);
+      lever.rotation.y = Math.sign(gx) * 0.18;
       const mStem = new THREE.Mesh(mirrorStemGeo, chromeMat);
       mStem.position.set(gx * 0.75, 0.25, 0.03);
       mStem.rotation.z = -Math.sign(gx) * 0.25;
       const mHead = new THREE.Mesh(mirrorHeadGeo, chromeMat);
       mHead.position.set(gx * 0.85, 0.34, 0.03);
-      this.handlebarGroup.add(grip, mStem, mHead);
+      this.handlebarGroup.add(grip, lever, mStem, mHead);
     }
 
-    // Round Analog Speedometer Pod
-    const speedo = new THREE.Mesh(track(new THREE.CylinderGeometry(0.052, 0.048, 0.045, 12)), chromeMat);
+    // Round Analog Speedometer Pod + Painted Dial Texture
+    const speedo = new THREE.Mesh(track(new THREE.CylinderGeometry(0.054, 0.048, 0.045, 14)), chromeMat);
     speedo.position.set(0, 0.18, -0.05);
     speedo.rotation.x = -0.5;
+    const dialMat = speedoDialMap
+      ? track(new THREE.MeshBasicMaterial({ map: speedoDialMap }))
+      : track(new THREE.MeshBasicMaterial({ color: 0x22262c }));
+    const dialFace = new THREE.Mesh(track(new THREE.CircleGeometry(0.046, 14)), dialMat);
+    dialFace.position.set(0, 0.203, -0.042);
+    dialFace.rotation.x = -Math.PI / 2 - 0.5;
 
     // Chrome Headlamp + Lens + Night Light Beam Cone
     const headlampHousing = new THREE.Mesh(
@@ -320,6 +355,7 @@ export class MotorcycleController {
       frontFender,
       bar,
       speedo,
+      dialFace,
       headlampHousing,
       headlampLens,
       this.headlightBeam,
@@ -330,6 +366,8 @@ export class MotorcycleController {
       downTube,
       swingarmL,
       swingarmR,
+      sariGuardFrame,
+      this.sideStand,
       crankcase,
       cylCore,
       kickstart,
@@ -370,7 +408,7 @@ export class MotorcycleController {
     } else if (upgrades.includes('bike_paint_saffron')) {
       this.tankMat.color.setHex(0xe8731a);
     } else {
-      this.tankMat.color.setHex(0x9c261f);
+      this.tankMat.color.setHex(0xa62a20);
     }
   }
 
@@ -391,9 +429,12 @@ export class MotorcycleController {
     activeVehicleId: string,
     obstacles: BoxObstacle[],
     onCrash?: (speed: number) => void,
-  ): { distanceMoved: number; speedKmh: number; collided: boolean } {
+    waterSeason: SeasonalWaterLevel = 'normal',
+  ): { distanceMoved: number; speedKmh: number; collided: boolean; waterBlocked?: boolean } {
     this.headlightMat.emissiveIntensity = isRidden || isNight ? 1.9 : 0.28;
     this.headlightBeam.visible = isNight && isRidden;
+    // Tuck side stand up while riding, deploy when parked
+    this.sideStand.rotation.x = THREE.MathUtils.damp(this.sideStand.rotation.x, isRidden ? 1.35 : 0.05, 10, dt);
 
     const hasTune = upgrades.includes('engine_tune');
     const isCruiser = activeVehicleId === 'chambal_cruiser';
@@ -459,6 +500,7 @@ export class MotorcycleController {
       this.radius,
       obstacles,
       WORLD_BOUNDS.playableHalfSize,
+      { prevX, prevZ, season: waterSeason },
     );
     this.position.x = col.x;
     this.position.z = col.z;
@@ -482,6 +524,7 @@ export class MotorcycleController {
       distanceMoved: distMoved,
       speedKmh: Math.round(Math.abs(this.forwardSpeed) * 3.6),
       collided: col.collided,
+      waterBlocked: col.waterBlocked,
     };
   }
 

@@ -1,4 +1,15 @@
 import type { DistrictId } from './gameConfig';
+import {
+  BUS_STOPS,
+  FUEL_AND_REST_POINTS,
+  GHAT_FERRY_STOPS,
+  REGIONAL_BUILDINGS,
+  REGIONAL_LANDMARKS,
+  REGIONAL_NPCS,
+  REGIONAL_ROADS,
+} from './brajRegionsData';
+
+export { BUS_STOPS, FUEL_AND_REST_POINTS, GHAT_FERRY_STOPS };
 
 export interface BuildingCollider {
   id: string;
@@ -13,6 +24,7 @@ export interface BuildingCollider {
   accentColor: string;
   kind:
     | 'temple'
+    | 'marble_temple'
     | 'kirana'
     | 'chai_stall'
     | 'haveli'
@@ -21,7 +33,14 @@ export interface BuildingCollider {
     | 'market_stall'
     | 'petrol_station'
     | 'dhaba'
-    | 'farm_shed';
+    | 'farm_shed'
+    | 'station'
+    | 'hospital'
+    | 'school'
+    | 'bus_station'
+    | 'showroom'
+    | 'ashram'
+    | 'hangar';
   signText?: string;
   facing?: number; // radians Y rotation
 }
@@ -48,9 +67,13 @@ export interface NpcDefinition {
   outfitColor: string;
   secondaryColor: string;
   hasTurban?: boolean;
+  isFemale?: boolean;
   isShopkeeper?: boolean;
   isMechanic?: boolean;
+  isVillain?: boolean;
+  hasGoldAccessories?: boolean;
   patrolRadius?: number;
+  waypoints?: Array<{ x: number; z: number }>;
   dialogue: {
     greeting: string;
     lines: string[];
@@ -67,11 +90,11 @@ export interface LandmarkMarker {
 }
 
 export const WORLD_BOUNDS = {
-  playableHalfSize: 122,
-  terrainHalfSize: 260,
+  playableHalfSize: 620,
+  terrainHalfSize: 720,
 };
 
-export const ROADS: RoadSegment[] = [
+export const CORE_ROADS: RoadSegment[] = [
   // Highway NH-19 running East-West at z = -58
   { id: 'nh19_main', x: 0, z: -58, width: 12, length: 250, rotationY: Math.PI / 2, isHighway: true },
   // Central Spine Road North-South (Highway -> Old Town -> Residential)
@@ -88,7 +111,9 @@ export const ROADS: RoadSegment[] = [
   { id: 'country_track', x: 66, z: 18, width: 6, length: 115, rotationY: 0.14 },
 ];
 
-export const BUILDINGS: BuildingCollider[] = [
+export const ROADS: RoadSegment[] = [...CORE_ROADS, ...REGIONAL_ROADS];
+
+export const CORE_BUILDINGS: BuildingCollider[] = [
   // OLD TOWN
   {
     id: 'krishna_mandir',
@@ -347,6 +372,72 @@ export const BUILDINGS: BuildingCollider[] = [
     signText: 'किसान भंडार · FARM',
     facing: -Math.PI / 2,
   },
+  // BHAU COMPOUND & TOWN GROUNDS
+  {
+    id: 'bhau_haveli',
+    name: 'Mahendra Bhau Haveli',
+    district: 'old_town',
+    x: -72,
+    z: -48,
+    width: 14,
+    depth: 12,
+    height: 10.5,
+    color: '#3f3532',
+    accentColor: '#e0a943',
+    kind: 'haveli',
+    signText: 'भाऊ कोठी · BHAU HAVELI',
+    facing: Math.PI / 4,
+  },
+  {
+    id: 'bhau_warehouse',
+    name: 'Bhau Old Town Godown',
+    district: 'old_town',
+    x: -64,
+    z: -20,
+    width: 10,
+    depth: 8,
+    height: 5.5,
+    color: '#5b5652',
+    accentColor: '#a83328',
+    kind: 'repair_shop',
+    signText: 'गोदाम · PRIVATE GODOWN',
+    facing: Math.PI / 2,
+  },
+  {
+    id: 'yamuna_ghat_pavilion',
+    name: 'Yamuna Ghat Mandap',
+    district: 'countryside',
+    x: 103,
+    z: -18,
+    width: 8,
+    depth: 8,
+    height: 5.5,
+    color: '#d99e6b',
+    accentColor: '#f2c14e',
+    kind: 'temple',
+    signText: 'यमुना घाट · YAMUNA GHAT',
+    facing: -Math.PI / 2,
+  },
+  {
+    id: 'braj_maidan_pavilion',
+    name: 'Braj Maidan Sports Club',
+    district: 'residential',
+    x: 26,
+    z: 32,
+    width: 8,
+    depth: 6,
+    height: 4.4,
+    color: '#dce2cf',
+    accentColor: '#d9623b',
+    kind: 'house',
+    signText: 'ब्रज मैदान · SPORTS GROUND',
+    facing: -Math.PI / 2,
+  },
+];
+
+export const BUILDINGS: BuildingCollider[] = [
+  ...CORE_BUILDINGS,
+  ...REGIONAL_BUILDINGS,
 ];
 
 export const NPCS: NpcDefinition[] = [
@@ -465,6 +556,7 @@ export const NPCS: NpcDefinition[] = [
     behavior: 'working',
     outfitColor: '#c93b5b',
     secondaryColor: '#f2b830',
+    isFemale: true,
     dialogue: {
       greeting: 'Taaza sabzi le lo bhaiya! Khet se subah hi aayi hai gobhi aur tamatar!',
       lines: [
@@ -516,22 +608,27 @@ export const NPCS: NpcDefinition[] = [
       farewell: 'Shukriya bhai! Aapne aaj badi madad kar di.',
     },
   },
-  // Ambient townsfolk
+  // Ambient townsfolk & street life
   {
     id: 'walker_1',
     name: 'Rohan',
     hindiRole: 'Local Student',
     district: 'old_town',
-    x: -9,
+    x: -6.8,
     z: -6,
     yaw: 0,
     behavior: 'walking',
     outfitColor: '#4a7c9b',
     secondaryColor: '#f0e6d2',
-    patrolRadius: 10,
+    waypoints: [
+      { x: -6.8, z: -6 },
+      { x: -6.8, z: -17 },
+      { x: 6.8, z: -17 },
+      { x: 6.8, z: -5.2 },
+    ],
     dialogue: {
       greeting: 'Namaste bhai! Aaj mausam mast hai na?',
-      lines: ['Main mandir ke paas books lene ja raha hoon.'],
+      lines: ['Main mandir ke paas books aur chai lene ja raha hoon.'],
       farewell: 'Milte hain baad mein!',
     },
   },
@@ -540,38 +637,257 @@ export const NPCS: NpcDefinition[] = [
     name: 'Sunita Ji',
     hindiRole: 'Shastri Nagar Resident',
     district: 'residential',
-    x: -14,
-    z: 48,
+    x: -24,
+    z: 46.8,
     yaw: Math.PI / 2,
     behavior: 'walking',
     outfitColor: '#d46a4c',
     secondaryColor: '#f7d060',
-    patrolRadius: 8,
+    isFemale: true,
+    waypoints: [
+      { x: -24, z: 46.8 },
+      { x: -6, z: 46.8 },
+      { x: -6, z: 37.3 },
+      { x: -24, z: 37.3 },
+    ],
     dialogue: {
       greeting: 'Namaste beta! Park ke paas walk kar rahi thi.',
       lines: ['Mohalle mein sab theek chal raha hai.'],
       farewell: 'Khush raho!',
     },
   },
+  {
+    id: 'ramu_kaka',
+    name: 'Ramu Kaka',
+    hindiRole: 'Old Town Elder · बुज़ुर्ग',
+    district: 'old_town',
+    x: -6.8,
+    z: -14.8,
+    yaw: -Math.PI / 2,
+    behavior: 'talking',
+    outfitColor: '#ece4d2',
+    secondaryColor: '#b36b32',
+    hasTurban: true,
+    dialogue: {
+      greeting: 'Arre beta! Kamlesh aur main mandir ki aarti aur bazaar ki baatein kar rahe the.',
+      lines: ['Brajpur ki galiyon mein subah ki dhoop aur sham ki ghantiyan dil khush kar deti hain.'],
+      farewell: 'Sada khush raho beta!',
+    },
+  },
+  {
+    id: 'kamlesh_ji',
+    name: 'Kamlesh Ji',
+    hindiRole: 'Town Shopper · मोहल्ला निवासी',
+    district: 'old_town',
+    x: -5.3,
+    z: -14.8,
+    yaw: Math.PI / 2,
+    behavior: 'talking',
+    outfitColor: '#486d57',
+    secondaryColor: '#d9c8ae',
+    dialogue: {
+      greeting: 'Namaste bhai! Brajwasi Peda Bhandar ke pede ekdum taaza bane hain aaj.',
+      lines: ['Bada Bazaar mein kaafi ronaq hai aajkal.'],
+      farewell: 'Chalte hain bhai, phir milenge!',
+    },
+  },
+  {
+    id: 'ananya_bazaar',
+    name: 'Ananya',
+    hindiRole: 'Bazaar Shopper · खरीदार',
+    district: 'market',
+    x: 14,
+    z: -5.0,
+    yaw: -Math.PI / 2,
+    behavior: 'walking',
+    outfitColor: '#2d7a78',
+    secondaryColor: '#f3b749',
+    isFemale: true,
+    waypoints: [
+      { x: 14, z: -5.0 },
+      { x: 30.8, z: -5.0 },
+      { x: 30.8, z: 5.0 },
+      { x: 14, z: 5.0 },
+    ],
+    dialogue: {
+      greeting: 'Hi! Bada Bazaar mein aaj Sharma Vastralaya aur Mandi dono mein badi bheed hai.',
+      lines: ['Evening lights on hone ke baad poori market golden lagti hai!'],
+      farewell: 'See you around!',
+    },
+  },
+  {
+    id: 'mohit_oldtown',
+    name: 'Mohit',
+    hindiRole: 'Delivery Runner · डिलीवरी',
+    district: 'old_town',
+    x: -17.2,
+    z: -20,
+    yaw: 0,
+    behavior: 'walking',
+    outfitColor: '#c95c38',
+    secondaryColor: '#374857',
+    waypoints: [
+      { x: -17.2, z: -20 },
+      { x: -17.2, z: 18 },
+      { x: -17.2, z: -5 },
+    ],
+    dialogue: {
+      greeting: 'Arre bhai, full speed mein kaam chal raha hai aaj!',
+      lines: ['Purane shahar ki galiyon mein paidal ghoomna sabse aasaan hai.'],
+      farewell: 'Milte hain naye order pe!',
+    },
+  },
+  {
+    id: 'bhau_singh',
+    name: 'Mahendra "Bhau" Singh',
+    hindiRole: 'Purana Shahar Don · महेंद्र "भाऊ" सिंह',
+    district: 'old_town',
+    x: -64,
+    z: -42,
+    yaw: Math.PI / 4,
+    behavior: 'standing',
+    outfitColor: '#1b1821',
+    secondaryColor: '#e5b449',
+    isVillain: true,
+    hasGoldAccessories: true,
+    dialogue: {
+      greeting: 'Purana Shahar mein har patta meri marzi se hilta hai, chhote.',
+      lines: ['Apne baap ki tarah zid chhod de, warna Brajpur mein jagah nahi milegi.'],
+      farewell: 'Yeh aakhri warning thi.',
+    },
+  },
+  {
+    id: 'kaalia_henchman',
+    name: 'Kaalia',
+    hindiRole: 'Bhau Enforcer · भाऊ का आदमी',
+    district: 'old_town',
+    x: -9.5,
+    z: 16.5,
+    yaw: Math.PI / 3,
+    behavior: 'idle',
+    outfitColor: '#2c272e',
+    secondaryColor: '#9c2d23',
+    isVillain: true,
+    dialogue: {
+      greeting: 'Chacha, aaj ka hafta double lagega. Bhau ka hukum hai!',
+      lines: ['Raaste se hat ja ladke, warna hisaab yahin chukta hoga.'],
+      farewell: 'Bhau ko sab batana padega!',
+    },
+  },
+  {
+    id: 'sher_singh',
+    name: 'Sher Singh',
+    hindiRole: 'Bhau Chief Lieutenant · शेर सिंह',
+    district: 'old_town',
+    x: -12,
+    z: -24,
+    yaw: 0,
+    behavior: 'standing',
+    outfitColor: '#202229',
+    secondaryColor: '#c9883b',
+    isVillain: true,
+    hasGoldAccessories: true,
+    dialogue: {
+      greeting: 'Chowk khali kar do! Sher Singh ke saamne koi khada nahi reh sakta.',
+      lines: ['Tera bhaai aur chacha sab dekh rahe hain—aaj khel khatam!'],
+      farewell: 'Bhau... yeh log ek ho gaye...',
+    },
+  },
+  {
+    id: 'kisan_raghav',
+    name: 'Raghav Kaka',
+    hindiRole: 'Village Elder & Father’s Friend · राघव काका',
+    district: 'countryside',
+    x: 78,
+    z: 42,
+    yaw: -Math.PI / 2,
+    behavior: 'standing',
+    outfitColor: '#b88c5a',
+    secondaryColor: '#d97828',
+    hasTurban: true,
+    dialogue: {
+      greeting: 'Arre beta! Tumhe dekh kar tumhare pitaaji ki yaad taaza ho gayi.',
+      lines: ['Bhau ne unki zameen aur kagazat hadapne ke liye unhe shahar chhodne par majboor kiya tha.'],
+      farewell: 'Sachai ki jeet hogi beta, hum sab tumhare saath hain.',
+    },
+  },
+  {
+    id: 'highway_courier',
+    name: 'Bhau Courier',
+    hindiRole: 'Smuggler Runner · तस्कर',
+    district: 'highway',
+    x: 64,
+    z: -56,
+    yaw: -Math.PI / 2,
+    behavior: 'idle',
+    outfitColor: '#2a2e36',
+    secondaryColor: '#c75a29',
+    isVillain: true,
+    dialogue: {
+      greeting: 'Maal Bhau ke godam ja raha hai—peeche mat aana!',
+      lines: ['Yeh crates wapas nahi milenge!'],
+      farewell: 'Bhaago yahan se!',
+    },
+  },
+  {
+    id: 'raju_thugs',
+    name: 'Garage Vandals',
+    hindiRole: 'Bhau’s Gang · गुंडे',
+    district: 'market',
+    x: 41,
+    z: -12,
+    yaw: -Math.PI / 2,
+    behavior: 'idle',
+    outfitColor: '#302b33',
+    secondaryColor: '#a63829',
+    isVillain: true,
+    dialogue: {
+      greeting: 'Raju mechanic, aaj teri workshop ki chaabi Bhau ke paas jayegi!',
+      lines: ['Bike tuning band kar aur hafta nikal!'],
+      farewell: 'Arey bhaago, yeh ladka toh bhaari pad gaya!',
+    },
+  },
+  ...REGIONAL_NPCS,
 ];
 
 export const LANDMARKS: LandmarkMarker[] = [
   { id: 'lm_temple', label: 'Mandir', district: 'old_town', x: 0, z: -28 },
   { id: 'lm_kirana', label: 'Kirana', district: 'old_town', x: -24, z: -12 },
   { id: 'lm_chai', label: 'Chai', district: 'old_town', x: -4, z: 14 },
+  { id: 'lm_bhau_haveli', label: 'Bhau Haveli', district: 'old_town', x: -72, z: -48 },
+  { id: 'lm_warehouse', label: 'Godown', district: 'old_town', x: -64, z: -20 },
   { id: 'lm_repair', label: 'Auto Works', district: 'market', x: 46, z: -16 },
   { id: 'lm_mandi', label: 'Mandi', district: 'market', x: 48, z: 14 },
+  { id: 'lm_maidan', label: 'Braj Maidan', district: 'residential', x: 18, z: 32 },
   { id: 'lm_sharma', label: 'Sharma Ji', district: 'residential', x: -36, z: 52 },
   { id: 'lm_petrol', label: 'Petrol', district: 'highway', x: 48, z: -74 },
   { id: 'lm_dhaba', label: 'Dhaba', district: 'highway', x: -36, z: -74 },
+  { id: 'lm_ghat', label: 'Vishram Ghat', district: 'countryside', x: 103, z: -18 },
   { id: 'lm_farm', label: 'Farm', district: 'countryside', x: 84, z: 44 },
+  ...REGIONAL_LANDMARKS,
 ];
+
+export const PHOTO_LANDMARKS = [
+  { id: 'photo_mandir', name: 'Shri Krishna Mandir', x: 0, z: -28, radius: 18 },
+  { id: 'photo_ghat', name: 'Vishram Ghat Mandap', x: 103, z: -18, radius: 18 },
+  { id: 'photo_haveli', name: 'Braj Heritage Haveli', x: -28, z: 12, radius: 18 },
+  { id: 'photo_prem_mandir', name: 'Prem Mandir Vrindavan', x: -96, z: -260, radius: 26 },
+  { id: 'photo_kusum_sarovar', name: 'Kusum Sarovar Govardhan', x: -360, z: -195, radius: 28 },
+  { id: 'photo_raman_reti', name: 'Raman Reti Gokul', x: 340, z: -120, radius: 24 },
+] as const;
 
 export const MOTORCYCLE_SPAWN = {
   x: 33,
   y: 0,
   z: -14,
   yaw: -Math.PI / 2,
+};
+
+export const TRACTOR_SPAWN = {
+  x: 64,
+  y: 0,
+  z: 24,
+  yaw: 0.14,
 };
 
 export const CRATE_PICKUP_POS = {
